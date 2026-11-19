@@ -1,0 +1,13 @@
+{
+  "name": "pos-milan",
+  "private": true,
+  "scripts": {
+    "dev": "npm run db:start && npm --prefix frontend run dev:stack",
+    "db:start": "node scripts/start-local-mongo.cjs && npm --prefix backend run db:init:local",
+    "dev:frontend": "npm --prefix frontend run dev -- --hostname 127.0.0.1 -p 3002",
+    "dev:backend": "npm --prefix backend run dev:watch",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "typecheck:backend": "npm --prefix backend run typecheck",
+    "lint:frontend": "npm --prefix frontend run lint"
+  }
+}

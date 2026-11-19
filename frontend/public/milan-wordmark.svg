@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 228 72">
+  <title>Milan</title>
+  <g fill="#73553e">
+    <path d="M5 60V8h4l22 39L53 8h4v52h-5V17L30 56 9 18v42z"/>
+    <path d="M68 8h5v52h-5z"/>
+    <path d="M85 8h5v48h27l-2 4H85z"/>
+    <path d="M119 60 140 8h4l21 52h-5l-6.7-17h-23l-6.8 17zm13-21h19.7L142 14z"/>
+    <path d="M173 60V8h4l39 44V8h5v52h-4l-39-44v44z"/>
+  </g>
+  <path d="M133 41c13 0 9 25 25 25 7 0 11-4 11-9" fill="none" stroke="#73553e" stroke-width="2" stroke-linecap="round"/>
+</svg>

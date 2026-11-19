@@ -1,0 +1,99 @@
+"use client";
+
+import { useParams, useRouter } from "next/navigation";
+import { useMemo } from "react";
+import { toast } from "sonner";
+
+import { AppShell } from "@/components/layout/app-shell";
+import { ProductForm } from "@/components/products/product-form";
+import { Card, CardContent } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useProducts, useUpdateProduct } from "@/lib/hooks/use-products";
+
+export default function EditProductPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const productId = params?.id ?? "";
+  const { data: products, isLoading, isError } = useProducts();
+  const updateProduct = useUpdateProduct();
+
+  const product = products?.find((entry) => entry.id === productId);
+  const productFormValues = useMemo(
+    () =>
+      product
+        ? {
+            name: product.name,
+            barcode: product.barcode ?? "",
+            price: product.price,
+            cost: product.cost,
+            stock: product.stock,
+            category: product.category ?? "general",
+            supplier: product.supplier ?? "",
+            minimumStock: product.minimumStock,
+          }
+        : null,
+    [product],
+  );
+  const isLoadingProduct = isLoading || (!products && !isError);
+
+  return (
+    <AppShell
+      title="Editar producto"
+      subtitle="Actualizá datos del catálogo y ajustá stock al inventario"
+      headerVariant="products"
+      headerBadge="Edición"
+      headerBadgeTooltip="Estás modificando los datos de un producto existente del catálogo."
+    >
+      {isLoadingProduct ? (
+        <Card>
+          <CardContent className="space-y-4 p-6">
+            <div>
+              <p className="text-sm font-semibold text-[var(--foreground)]">Cargando producto...</p>
+              <p className="mt-1 text-sm text-[var(--muted)]">
+                Estamos trayendo la información actual del catálogo.
+              </p>
+            </div>
+            <Skeleton className="h-[520px]" />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {!isLoadingProduct && product && productFormValues ? (
+        <ProductForm
+          key={product.id}
+          mode="edit"
+          initialValues={productFormValues}
+          isLoading={updateProduct.isPending}
+          onSubmit={async (values) => {
+            try {
+              await updateProduct.mutateAsync({
+                id: product.id,
+                payload: values,
+              });
+              toast.success("Producto actualizado");
+              router.push("/products");
+            } catch {
+              toast.error("No se pudo actualizar el producto");
+            }
+          }}
+        />
+      ) : null}
+
+      {!isLoadingProduct && !isError && !product ? (
+        <Card>
+          <CardContent className="p-6 text-sm text-[var(--danger)]">
+            No se encontró el producto que querés editar.
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {isError ? (
+        <Card>
+          <CardContent className="p-6 text-sm text-[var(--danger)]">
+            No se pudieron cargar los productos desde la API.
+          </CardContent>
+        </Card>
+      ) : null}
+    </AppShell>
+  );
+}

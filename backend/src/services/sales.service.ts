@@ -1,0 +1,1205 @@
+import mongoose from 'mongoose';
+import { afipBillingService } from './afip-billing.service';
+import { Business, type IBusiness } from '../models/Business';
+import { CashRegisterSession, type ICashRegisterSession } from '../models/CashRegisterSession';
+import { Customer, type ICustomer } from '../models/Customer';
+import { Product } from '../models/Product';
+import { Sale, type ISaleCustomerSnapshot } from '../models/Sale';
+import { SequenceCounter } from '../models/SequenceCounter';
+import { StockMovement } from '../models/StockMovement';
+import { User } from '../models/User';
+import { salesRepository } from '../repositories/sales.repository';
+import { type SaleTicketPayload } from '../utils/receipt';
+import { AppError } from '../utils/appError';
+import {
+  mergePaymentTotals,
+  normalizeBillingStatus,
+  normalizeInvoiceType,
+  normalizeLegacyPaymentMethod,
+  normalizePaymentBreakdown,
+  normalizeSaleStatus,
+  normalizeTicketStatus,
+  paymentTotalsFromBreakdown,
+  roundAmount,
+  type BillingStatus,
+  type FiscalInvoice,
+  type InvoiceType,
+  type PaymentAllocation,
+  type PaymentMethod,
+  type SaleStatus,
+} from '../utils/sales';
+
+interface CreateSaleInput {
+  clientReference?: string;
+  invoiceType?: string;
+  paymentMethod?: string;
+  paymentBreakdown?: Array<{
+    method?: string;
+    amount?: number;
+  }>;
+  discountPercentage?: number;
+  printRequested?: boolean;
+  customerId?: string;
+  items: Array<{
+    productId: string;
+    quantity: number;
+    price?: number;
+  }>;
+}
+
+const MAX_SALE_UNITS = 100;
+const TRANSACTION_RETRY_LIMIT = 3;
+
+type SaleItemPayload = {
+  productId: string;
+  productName: string;
+  quantity: number;
+  price: number;
+  barcode?: string | null;
+};
+
+type BillingAttemptInput = {
+  businessId: string;
+  business: IBusiness;
+  saleId: string;
+  createdAt: Date;
+  total: number;
+  baseTicketPayload: SaleTicketPayload;
+};
+
+type CreatedSaleRecord = {
+  saleId: string;
+  billingAttempt: BillingAttemptInput | null;
+  requiresOperationalConfirmation: boolean;
+};
+
+function mapUserSummary(user?: { _id: unknown; name: string; email: string } | null) {
+  if (!user) {
+    return null;
+  }
+
+  return {
+    id: String(user._id),
+    name: user.name,
+    email: user.email,
+  };
+}
+
+function mapSessionSummary(session: {
+  _id: unknown;
+  status: string;
+  openedAt: Date;
+  closedAt?: Date | null;
+}) {
+  return {
+    id: String(session._id),
+    status: session.status,
+    openedAt: session.openedAt,
+    closedAt: session.closedAt ?? null,
+  };
+}
+
+function mapCustomerSnapshot(customer?: ICustomer | ISaleCustomerSnapshot | null): ISaleCustomerSnapshot | null {
+  if (!customer) {
+    return null;
+  }
+
+  const id = 'id' in customer ? customer.id : String(customer._id);
+
+  return {
+    id,
+    name: customer.name,
+    email: customer.email ?? null,
+    phone: customer.phone ?? null,
+    documentType: customer.documentType ?? null,
+    documentNumber: customer.documentNumber ?? null,
+    conditionIvaReceptorId: customer.conditionIvaReceptorId ?? 5,
+    address: customer.address ?? null,
+  };
+}
+
+function buildSaleTicketPayload(input: {
+  saleId: string;
+  businessId: string;
+  businessName: string;
+  businessAddress: string;
+  businessCuil?: string;
+  taxRate: number;
+  ticketNumber: number;
+  createdAt: Date;
+  invoiceType: InvoiceType;
+  paymentMethod: PaymentMethod;
+  paymentBreakdown: PaymentAllocation[];
+  subtotal: number;
+  discountPercentage: number;
+  discountAmount: number;
+  total: number;
+  items: SaleItemPayload[];
+  customer?: ISaleCustomerSnapshot | null;
+  cashRegisterSessionId?: string;
+  billingStatus: BillingStatus;
+  billingError?: string | null;
+  fiscalInvoice?: FiscalInvoice | null;
+}): SaleTicketPayload {
+  return {
+    type: 'sale_ticket',
+    saleId: input.saleId,
+    businessId: input.businessId,
+    businessName: input.businessName,
+    businessAddress: input.businessAddress,
+    businessCuil: input.businessCuil?.trim() || null,
+    taxRate: roundAmount(input.taxRate, 2),
+    ticketNumber: input.ticketNumber,
+    createdAt: input.createdAt.toISOString(),
+    invoiceType: input.invoiceType,
+    paymentMethod: input.paymentMethod,
+    paymentBreakdown: input.paymentBreakdown,
+    subtotal: input.subtotal,
+    discountPercentage: input.discountPercentage,
+    discountAmount: input.discountAmount,
+    cashRegisterSessionId: input.cashRegisterSessionId ?? null,
+    customer: input.customer ?? null,
+    items: input.items.map((item) => ({
+      productId: item.productId,
+      description: item.productName,
+      quantity: item.quantity,
+      unitPrice: item.price,
+      lineTotal: roundAmount(item.quantity * item.price),
+      barcode: item.barcode ?? null,
+    })),
+    total: input.total,
+    billingStatus: input.billingStatus,
+    billingError: input.billingError ?? null,
+    fiscalInvoice: input.fiscalInvoice ?? null,
+  };
+}
+
+function shouldRetryWithoutTransaction(error: unknown) {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  return (
+    /Transaction numbers are only allowed on a replica set member or mongos/i.test(error.message) ||
+    /ClientSession must be from the same MongoClient/i.test(error.message)
+  );
+}
+
+function isTransientTransactionError(error: unknown) {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const labels = (error as Error & { errorLabelSet?: Set<string> }).errorLabelSet;
+  const hasTransientLabel = labels instanceof Set && labels.has('TransientTransactionError');
+
+  return (
+    hasTransientLabel ||
+    error.name === 'MongoServerError' && (error as { code?: number; codeName?: string }).code === 112 ||
+    /Write conflict during plan execution/i.test(error.message) ||
+    /TransientTransactionError/i.test(error.message)
+  );
+}
+
+async function getNextSaleTicketNumber(
+  businessId: string,
+  session?: mongoose.ClientSession | null,
+) {
+  const counter = await SequenceCounter.findOneAndUpdate(
+    { businessId, key: 'sale_ticket' },
+    {
+      $inc: { value: 1 },
+      $setOnInsert: {
+        businessId,
+        key: 'sale_ticket',
+      },
+    },
+    {
+      new: true,
+      upsert: true,
+      ...(session ? { session } : {}),
+    },
+  );
+
+  return Number(counter?.value ?? 1);
+}
+
+function createPendingTicketPayload(input: {
+  ticketPayload: SaleTicketPayload;
+  billingError: string;
+}) {
+  return {
+    ...input.ticketPayload,
+    billingStatus: 'pending' as const,
+    billingError: input.billingError,
+    fiscalInvoice: null,
+  };
+}
+
+function normalizeDiscountPercentage(value: number | undefined) {
+  const parsed = Number(value ?? 0);
+
+  if (!Number.isFinite(parsed)) {
+    return 0;
+  }
+
+  return roundAmount(Math.min(100, Math.max(0, parsed)), 2);
+}
+
+function getSaleFinancials(input: {
+  subtotal: number;
+  paymentMethod: PaymentMethod;
+  discountPercentage?: number;
+}) {
+  const subtotal = roundAmount(input.subtotal);
+  const discountPercentage = normalizeDiscountPercentage(input.discountPercentage);
+  const discountAmount = roundAmount(Math.min(subtotal, subtotal * (discountPercentage / 100)));
+  const total = roundAmount(Math.max(subtotal - discountAmount, 0));
+
+  return {
+    subtotal,
+    discountPercentage,
+    discountAmount,
+    total,
+  };
+}
+
+function getSaleItemUnits(items: CreateSaleInput['items']) {
+  return items.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0);
+}
+
+function mapSaleSummaryRow(input: {
+  row: {
+    _id: unknown;
+    status?: string;
+    subtotal?: number;
+    discountPercentage?: number;
+    discountAmount?: number;
+    total?: number;
+    createdAt: Date;
+    invoiceType?: string;
+    paymentMethod?: string;
+    paymentBreakdown?: Array<{ method?: string; amount?: number }>;
+    createdByUserId?: unknown;
+    customerId?: unknown;
+    customerSnapshot?: ISaleCustomerSnapshot | null;
+    ticketNumber?: number | null;
+    itemCount?: number;
+    ticketStatus?: string;
+    billingStatus?: string;
+    billingError?: string | null;
+    fiscalInvoice?: FiscalInvoice | null;
+    cashRegisterSessionId?: unknown;
+    ticketPayload?: Record<string, unknown> | null;
+  };
+  sessionMap: Map<string, { _id: unknown; status: string; openedAt: Date; closedAt?: Date | null }>;
+  userMap: Map<string, { _id: unknown; name: string; email: string }>;
+}) {
+  const paymentMethod = normalizeLegacyPaymentMethod(String(input.row.paymentMethod ?? 'cash'));
+  const paymentBreakdown = normalizePaymentBreakdown({
+    paymentMethod,
+    paymentBreakdown: Array.isArray(input.row.paymentBreakdown) ? input.row.paymentBreakdown : [],
+    total: Number(input.row.total ?? 0),
+  }).paymentBreakdown;
+
+  const session = input.row.cashRegisterSessionId
+    ? input.sessionMap.get(String(input.row.cashRegisterSessionId))
+    : null;
+  const createdById = input.row.createdByUserId
+    ? String(input.row.createdByUserId)
+    : (session as { openedByUserId?: unknown } | null)?.openedByUserId
+      ? String((session as { openedByUserId?: unknown }).openedByUserId)
+      : null;
+  const soldBy = createdById ? input.userMap.get(createdById) ?? null : null;
+
+  return {
+    id: String(input.row._id),
+    status: normalizeSaleStatus(input.row.status ?? null),
+    ticketNumber: input.row.ticketNumber == null ? null : Number(input.row.ticketNumber),
+    subtotal: Number(input.row.subtotal ?? input.row.total ?? 0),
+    discountPercentage: Number(input.row.discountPercentage ?? 0),
+    discountAmount: Number(input.row.discountAmount ?? 0),
+    total: Number(input.row.total ?? 0),
+    createdAt: input.row.createdAt,
+    invoiceType: normalizeInvoiceType(String(input.row.invoiceType ?? 'consumer_final')),
+    paymentMethod,
+    paymentBreakdown,
+    itemCount: Number(input.row.itemCount ?? 0),
+    ticketStatus: normalizeTicketStatus(String(input.row.ticketStatus ?? 'not_requested')),
+    billingStatus: normalizeBillingStatus(
+      input.row.billingStatus ?? null,
+      input.row.invoiceType ?? null,
+      Boolean(input.row.fiscalInvoice),
+    ),
+    billingError: input.row.billingError ?? null,
+    fiscalInvoice: input.row.fiscalInvoice ?? null,
+    soldBy: mapUserSummary(soldBy),
+    customer: mapCustomerSnapshot(input.row.customerSnapshot ?? null),
+    cashRegisterSession: session ? mapSessionSummary(session) : null,
+    ticketPayload: input.row.ticketPayload ?? null,
+  };
+}
+
+export class SalesService {
+  private async createSaleRecord(
+    businessId: string,
+    userId: string,
+    input: CreateSaleInput,
+    session?: mongoose.ClientSession | null,
+  ): Promise<CreatedSaleRecord> {
+    const totalUnits = getSaleItemUnits(input.items);
+
+    if (totalUnits > MAX_SALE_UNITS) {
+      throw new AppError(`La venta no puede superar ${MAX_SALE_UNITS} unidades en total`, 400);
+    }
+
+    const business = await Business.findById(businessId);
+
+    if (!business) {
+      throw new AppError('Negocio no encontrado', 404);
+    }
+
+    let customerSnapshot: ISaleCustomerSnapshot | null = null;
+
+    if (input.customerId) {
+      const customerQuery = Customer.findOne({
+        _id: input.customerId,
+        businessId,
+      });
+
+      if (session) {
+        customerQuery.session(session);
+      }
+
+      const customer = await customerQuery;
+
+      if (!customer) {
+        throw new AppError('Cliente no encontrado', 404);
+      }
+
+      customerSnapshot = mapCustomerSnapshot(customer);
+    }
+
+    const invoiceType = normalizeInvoiceType(input.invoiceType);
+    const requestedPaymentMethod = normalizeLegacyPaymentMethod(input.paymentMethod);
+    const shouldDeferOperationalImpact = Boolean(customerSnapshot) && invoiceType === 'fiscal_ticket';
+    let subtotal = 0;
+    const saleItemsPayload: SaleItemPayload[] = [];
+
+    for (const item of input.items) {
+      const productQuery = shouldDeferOperationalImpact
+        ? Product.findOne({
+            _id: item.productId,
+            businessId,
+          })
+        : Product.findOneAndUpdate(
+            {
+              _id: item.productId,
+              businessId,
+              stock: { $gte: item.quantity },
+            },
+            {
+              $inc: { stock: -item.quantity },
+            },
+            {
+              new: true,
+            },
+          );
+
+      if (session) {
+        productQuery.session(session);
+      }
+
+      const product = await productQuery;
+
+      if (!product) {
+        const existingProductQuery = Product.findOne({
+          _id: item.productId,
+          businessId,
+        });
+
+        if (session) {
+          existingProductQuery.session(session);
+        }
+
+        const existingProduct = await existingProductQuery;
+
+        if (!existingProduct) {
+          throw new AppError(`El producto ya no existe: ${item.productId}`, 404);
+        }
+
+        throw new AppError(
+          `Stock insuficiente para ${existingProduct.name}. Disponible: ${existingProduct.stock}, solicitado: ${item.quantity}.`,
+          400,
+        );
+      }
+
+      if (shouldDeferOperationalImpact && product.stock < item.quantity) {
+        throw new AppError(
+          `Stock insuficiente para ${product.name}. Disponible: ${product.stock}, solicitado: ${item.quantity}.`,
+          400,
+        );
+      }
+
+      const resolvedPrice = item.price ?? product.price;
+      subtotal += resolvedPrice * item.quantity;
+
+      saleItemsPayload.push({
+        productId: String(product._id),
+        productName: product.name,
+        quantity: item.quantity,
+        price: resolvedPrice,
+        barcode: product.barcode ?? null,
+      });
+    }
+
+    const financials = getSaleFinancials({
+      subtotal,
+      paymentMethod: requestedPaymentMethod,
+      discountPercentage: input.discountPercentage,
+    });
+
+    const normalizedPayments = normalizePaymentBreakdown({
+      paymentMethod: requestedPaymentMethod,
+      paymentBreakdown: input.paymentBreakdown,
+      total: financials.total,
+    });
+
+    let activeSession: ICashRegisterSession | null = null;
+
+    if (!shouldDeferOperationalImpact) {
+      const activeSessionQuery = CashRegisterSession.findOne({ businessId, status: 'open' });
+      if (session) {
+        activeSessionQuery.session(session);
+      }
+      activeSession = await activeSessionQuery;
+    }
+
+    const saleCreatedAt = new Date();
+    const ticketNumber = await getNextSaleTicketNumber(businessId, session);
+    const ticketStatus = normalizeTicketStatus(input.printRequested ? 'ready' : 'not_requested');
+    const billingStatus: BillingStatus =
+      invoiceType === 'fiscal_ticket' ? 'pending' : 'not_applicable';
+    const saleStatus: SaleStatus = shouldDeferOperationalImpact ? 'pending_billing' : 'completed';
+
+    const sale = await salesRepository.createSale(
+      {
+        businessId,
+        createdByUserId: userId,
+        customerId: customerSnapshot?.id,
+        customerSnapshot,
+        status: saleStatus,
+        ticketNumber,
+        subtotal: financials.subtotal,
+        discountPercentage: financials.discountPercentage,
+        discountAmount: financials.discountAmount,
+        total: financials.total,
+        invoiceType,
+        paymentMethod: normalizedPayments.paymentMethod,
+        paymentBreakdown: normalizedPayments.paymentBreakdown,
+        clientReference: String(input.clientReference ?? '').trim() || undefined,
+        cashRegisterSessionId: activeSession ? String(activeSession._id) : undefined,
+        billingStatus,
+        billingError: null,
+        fiscalInvoice: null,
+        ticketStatus,
+      },
+      session,
+    );
+
+    const saleId = String(sale._id);
+
+    const ticketPayload = buildSaleTicketPayload({
+      saleId,
+      businessId,
+      businessName: business.name,
+      businessAddress: business.address,
+      businessCuil: business.arcaCuil,
+      taxRate: business.taxRate,
+      ticketNumber,
+      createdAt: saleCreatedAt,
+      invoiceType,
+      paymentMethod: normalizedPayments.paymentMethod,
+      paymentBreakdown: normalizedPayments.paymentBreakdown,
+      subtotal: financials.subtotal,
+      discountPercentage: financials.discountPercentage,
+      discountAmount: financials.discountAmount,
+      total: financials.total,
+      items: saleItemsPayload,
+      customer: customerSnapshot,
+      cashRegisterSessionId: activeSession ? String(activeSession._id) : undefined,
+      billingStatus,
+      billingError: null,
+      fiscalInvoice: null,
+    });
+
+    sale.ticketPayload = ticketPayload;
+    await sale.save(session ? { session } : undefined);
+
+    await salesRepository.createSaleItems(
+      saleItemsPayload.map((item) => ({
+        saleId,
+        productId: item.productId,
+        productName: item.productName,
+        quantity: item.quantity,
+        price: item.price,
+      })),
+      session,
+    );
+
+    if (!shouldDeferOperationalImpact) {
+      await StockMovement.insertMany(
+        saleItemsPayload.map((item) => ({
+          productId: item.productId,
+          businessId,
+          type: 'OUT',
+          quantity: item.quantity,
+          reason: 'SALE',
+        })),
+        session ? { session } : {},
+      );
+    }
+
+    if (!shouldDeferOperationalImpact && activeSession) {
+      const paymentTotals = paymentTotalsFromBreakdown(normalizedPayments.paymentBreakdown);
+      activeSession.salesCount += 1;
+      activeSession.salesTotal = roundAmount(activeSession.salesTotal + financials.total);
+      activeSession.expectedCash = roundAmount(activeSession.expectedCash + paymentTotals.cash);
+      activeSession.paymentTotals = mergePaymentTotals(activeSession.paymentTotals, paymentTotals);
+      await activeSession.save(session ? { session } : undefined);
+    }
+
+    return {
+      saleId,
+      requiresOperationalConfirmation: shouldDeferOperationalImpact,
+      billingAttempt:
+        invoiceType === 'fiscal_ticket'
+          ? {
+              businessId,
+              business,
+              saleId,
+              createdAt: saleCreatedAt,
+              total: financials.total,
+              baseTicketPayload: ticketPayload,
+            }
+          : null,
+    };
+  }
+
+  private async applyFiscalBilling(input: BillingAttemptInput) {
+    try {
+      const result = await afipBillingService.createFiscalInvoice({
+        business: input.business,
+        saleId: input.saleId,
+        createdAt: input.createdAt,
+        total: input.total,
+        baseTicketPayload: input.baseTicketPayload,
+      });
+
+      await salesRepository.updateSaleBilling(input.businessId, input.saleId, {
+        billingStatus: result.billingStatus,
+        billingError: result.billingError,
+        fiscalInvoice: result.fiscalInvoice,
+        ticketPayload: result.ticketPayload,
+        ticketStatus: 'ready',
+      });
+
+      return result;
+    } catch (error) {
+      const billingError = error instanceof Error ? error.message : 'Falló la conexión con ARCA';
+
+      await salesRepository.updateSaleBilling(input.businessId, input.saleId, {
+        billingStatus: 'pending',
+        billingError,
+        fiscalInvoice: null,
+        ticketPayload: createPendingTicketPayload({
+          ticketPayload: input.baseTicketPayload,
+          billingError,
+        }),
+        ticketStatus: 'ready',
+      });
+
+      return {
+        billingStatus: 'pending' as const,
+        billingError,
+        fiscalInvoice: null,
+        ticketPayload: createPendingTicketPayload({
+          ticketPayload: input.baseTicketPayload,
+          billingError,
+        }),
+      };
+    }
+  }
+
+  private async completePendingSaleOperationalImpactRecord(
+    businessId: string,
+    saleId: string,
+    session?: mongoose.ClientSession | null,
+  ) {
+    const [sale, items] = await Promise.all([
+      salesRepository.getSaleDocument(businessId, saleId, session),
+      salesRepository.getSaleItems(saleId, session),
+    ]);
+
+    if (!sale) {
+      throw new AppError('Venta no encontrada', 404);
+    }
+
+    if (normalizeSaleStatus(sale.status) !== 'pending_billing') {
+      return;
+    }
+
+    if (normalizeBillingStatus(sale.billingStatus ?? null, sale.invoiceType ?? null, Boolean(sale.fiscalInvoice)) !== 'billed') {
+      return;
+    }
+
+    for (const item of items) {
+      const product = await Product.findOneAndUpdate(
+        {
+          _id: item.productId,
+          businessId,
+          stock: { $gte: item.quantity },
+        },
+        {
+          $inc: { stock: -item.quantity },
+        },
+        {
+          new: true,
+          ...(session ? { session } : {}),
+        },
+      );
+
+      if (!product) {
+        const existingProductQuery = Product.findOne({
+          _id: item.productId,
+          businessId,
+        });
+
+        if (session) {
+          existingProductQuery.session(session);
+        }
+
+        const existingProduct = await existingProductQuery;
+
+        throw new AppError(
+          existingProduct
+            ? `Factura emitida, pero no se pudo confirmar la venta por stock insuficiente para ${existingProduct.name}. Disponible: ${existingProduct.stock}, solicitado: ${item.quantity}.`
+            : 'Factura emitida, pero no se pudo confirmar la venta porque un producto ya no existe.',
+          409,
+        );
+      }
+    }
+
+    if (items.length) {
+      await StockMovement.insertMany(
+        items.map((item) => ({
+          productId: item.productId,
+          businessId,
+          type: 'OUT',
+          quantity: item.quantity,
+          reason: 'SALE',
+        })),
+        session ? { session } : {},
+      );
+    }
+
+    const activeSessionQuery = CashRegisterSession.findOne({ businessId, status: 'open' });
+    if (session) {
+      activeSessionQuery.session(session);
+    }
+    const activeSession = await activeSessionQuery;
+
+    if (activeSession) {
+      const paymentBreakdown = normalizePaymentBreakdown({
+        paymentMethod: sale.paymentMethod,
+        paymentBreakdown: sale.paymentBreakdown,
+        total: Number(sale.total ?? 0),
+      }).paymentBreakdown;
+      const paymentTotals = paymentTotalsFromBreakdown(paymentBreakdown);
+
+      activeSession.salesCount += 1;
+      activeSession.salesTotal = roundAmount(activeSession.salesTotal + Number(sale.total ?? 0));
+      activeSession.expectedCash = roundAmount(activeSession.expectedCash + paymentTotals.cash);
+      activeSession.paymentTotals = mergePaymentTotals(activeSession.paymentTotals, paymentTotals);
+      await activeSession.save(session ? { session } : undefined);
+
+      sale.cashRegisterSessionId = activeSession._id as typeof sale.cashRegisterSessionId;
+    }
+
+    sale.status = 'completed';
+    sale.billingError = undefined;
+    if (sale.ticketPayload) {
+      sale.ticketPayload = {
+        ...sale.ticketPayload,
+        cashRegisterSessionId: activeSession ? String(activeSession._id) : null,
+        billingError: null,
+      };
+    }
+    await sale.save(session ? { session } : undefined);
+  }
+
+  private async completePendingSaleOperationalImpact(businessId: string, saleId: string) {
+    const session = await mongoose.startSession();
+
+    try {
+      session.startTransaction();
+      await this.completePendingSaleOperationalImpactRecord(businessId, saleId, session);
+      await session.commitTransaction();
+    } catch (error) {
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
+
+      if (shouldRetryWithoutTransaction(error)) {
+        await this.completePendingSaleOperationalImpactRecord(businessId, saleId);
+      } else {
+        throw error;
+      }
+    } finally {
+      session.endSession();
+    }
+  }
+
+  async createSale(businessId: string, userId: string, input: CreateSaleInput) {
+    const clientReference = String(input.clientReference ?? '').trim();
+    if (clientReference) {
+      const existing = await salesRepository.getSaleByClientReference(businessId, clientReference);
+      if (existing) {
+        const detail = await this.getSaleDetail(businessId, String(existing._id));
+        return {
+          sale: detail,
+          items: detail.items,
+        };
+      }
+    }
+
+    let createdSale: CreatedSaleRecord | null = null;
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= TRANSACTION_RETRY_LIMIT; attempt += 1) {
+      const session = await mongoose.startSession();
+
+      try {
+        session.startTransaction();
+        createdSale = await this.createSaleRecord(businessId, userId, input, session);
+        await session.commitTransaction();
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+
+        if (session.inTransaction()) {
+          await session.abortTransaction();
+        }
+
+        if (shouldRetryWithoutTransaction(error)) {
+          createdSale = await this.createSaleRecord(businessId, userId, input);
+          lastError = null;
+          break;
+        }
+
+        if (isTransientTransactionError(error) && attempt < TRANSACTION_RETRY_LIMIT) {
+          continue;
+        }
+
+        throw error;
+      } finally {
+        session.endSession();
+      }
+    }
+
+    if (!createdSale) {
+      if (lastError) {
+        throw lastError;
+      }
+
+      throw new AppError('No se pudo registrar la venta', 500);
+    }
+
+    if (createdSale.billingAttempt) {
+      const billingResult = await this.applyFiscalBilling(createdSale.billingAttempt);
+
+      if (createdSale.requiresOperationalConfirmation && billingResult.billingStatus === 'billed') {
+        await this.completePendingSaleOperationalImpact(businessId, createdSale.saleId);
+      }
+    }
+
+    const detail = await this.getSaleDetail(businessId, createdSale.saleId);
+
+    return {
+      sale: detail,
+      items: detail.items,
+    };
+  }
+
+  async retrySaleBilling(businessId: string, saleId: string) {
+    const [business, sale, items] = await Promise.all([
+      Business.findById(businessId),
+      salesRepository.getSaleDocument(businessId, saleId),
+      salesRepository.getSaleItems(saleId),
+    ]);
+
+    if (!business) {
+      throw new AppError('Negocio no encontrado', 404);
+    }
+
+    if (!sale) {
+      throw new AppError('Venta no encontrada', 404);
+    }
+
+    if (normalizeInvoiceType(String(sale.invoiceType ?? 'consumer_final')) !== 'fiscal_ticket') {
+      throw new AppError('Solo se puede reintentar la facturación de tickets fiscales', 400);
+    }
+
+    const saleStatus = normalizeSaleStatus(sale.status);
+    const currentBillingStatus = normalizeBillingStatus(
+      sale.billingStatus ?? null,
+      sale.invoiceType ?? null,
+      Boolean(sale.fiscalInvoice),
+    );
+
+    if (currentBillingStatus === 'billed' && saleStatus !== 'pending_billing') {
+      throw new AppError('La venta ya está facturada', 400);
+    }
+
+    if (currentBillingStatus === 'billed' && saleStatus === 'pending_billing') {
+      await this.completePendingSaleOperationalImpact(businessId, saleId);
+      return this.getSaleDetail(businessId, saleId);
+    }
+
+    const total = Number(sale.total ?? 0);
+    const subtotal = Number(sale.subtotal ?? 0) || total + Number(sale.discountAmount ?? 0);
+    const discountPercentage = Number(sale.discountPercentage ?? 0);
+    const discountAmount = Number(sale.discountAmount ?? 0);
+    let ticketNumber = sale.ticketNumber ? Number(sale.ticketNumber) : null;
+
+    if (!ticketNumber) {
+      const session = await mongoose.startSession();
+
+      try {
+        session.startTransaction();
+        ticketNumber = await getNextSaleTicketNumber(businessId, session);
+        sale.ticketNumber = ticketNumber;
+        await sale.save({ session });
+        await session.commitTransaction();
+      } catch (error) {
+        if (session.inTransaction()) {
+          await session.abortTransaction();
+        }
+
+        if (shouldRetryWithoutTransaction(error)) {
+          ticketNumber = await getNextSaleTicketNumber(businessId);
+          sale.ticketNumber = ticketNumber;
+          await sale.save();
+        } else {
+          throw error;
+        }
+      } finally {
+        session.endSession();
+      }
+    }
+
+    const paymentMethod = normalizeLegacyPaymentMethod(String(sale.paymentMethod ?? 'cash'));
+    const paymentBreakdown = normalizePaymentBreakdown({
+      paymentMethod,
+      paymentBreakdown: sale.paymentBreakdown,
+      total,
+    }).paymentBreakdown;
+
+    const saleItemsPayload: SaleItemPayload[] = items.map((item) => ({
+      productId: String(item.productId),
+      productName: item.productName?.trim() || 'Producto',
+      quantity: item.quantity,
+      price: item.price,
+    }));
+    const billingCreatedAt = new Date();
+
+    const baseTicketPayload = buildSaleTicketPayload({
+      saleId: String(sale._id),
+      businessId,
+      businessName: business.name,
+      businessAddress: business.address,
+      businessCuil: business.arcaCuil,
+      taxRate: business.taxRate,
+      ticketNumber,
+      createdAt: sale.createdAt,
+      invoiceType: 'fiscal_ticket',
+      paymentMethod,
+      paymentBreakdown,
+      subtotal,
+      discountPercentage,
+      discountAmount,
+      total,
+      items: saleItemsPayload,
+      customer: mapCustomerSnapshot(sale.customerSnapshot ?? null),
+      cashRegisterSessionId: sale.cashRegisterSessionId ? String(sale.cashRegisterSessionId) : undefined,
+      billingStatus: 'pending',
+      billingError: sale.billingError ?? null,
+      fiscalInvoice: null,
+    });
+
+    const billingResult = await this.applyFiscalBilling({
+      businessId,
+      business,
+      saleId: String(sale._id),
+      createdAt: billingCreatedAt,
+      total,
+      baseTicketPayload,
+    });
+
+    if (saleStatus === 'pending_billing' && billingResult.billingStatus === 'billed') {
+      await this.completePendingSaleOperationalImpact(businessId, saleId);
+    }
+
+    return this.getSaleDetail(businessId, saleId);
+  }
+
+  async issueFiscalTicket(businessId: string, saleId: string) {
+    const sale = await salesRepository.getSaleDocument(businessId, saleId);
+
+    if (!sale) {
+      throw new AppError('Venta no encontrada', 404);
+    }
+
+    if (normalizeSaleStatus(sale.status) === 'cancelled') {
+      throw new AppError('No se puede facturar una venta cancelada', 400);
+    }
+
+    const currentInvoiceType = normalizeInvoiceType(String(sale.invoiceType ?? 'consumer_final'));
+    const currentBillingStatus = normalizeBillingStatus(
+      sale.billingStatus ?? null,
+      sale.invoiceType ?? null,
+      Boolean(sale.fiscalInvoice),
+    );
+
+    if (currentInvoiceType === 'fiscal_ticket' && currentBillingStatus === 'billed') {
+      throw new AppError('La venta ya está facturada', 400);
+    }
+
+    if (currentInvoiceType !== 'fiscal_ticket') {
+      const nextStatus = normalizeSaleStatus(sale.status) === 'pending_billing' ? 'pending_billing' : 'completed';
+
+      sale.invoiceType = 'fiscal_ticket';
+      sale.billingStatus = 'pending';
+      sale.billingError = undefined;
+      sale.fiscalInvoice = null;
+      sale.status = nextStatus;
+
+      if (sale.ticketPayload) {
+        sale.ticketPayload = {
+          ...sale.ticketPayload,
+          invoiceType: 'fiscal_ticket',
+          billingStatus: 'pending',
+          billingError: null,
+          fiscalInvoice: null,
+        };
+      }
+
+      await sale.save();
+    }
+
+    return this.retrySaleBilling(businessId, saleId);
+  }
+
+  async listSales(businessId: string, limit = 100) {
+    const rows = await salesRepository.listSales(businessId, limit);
+    const sessionIds = rows
+      .map((row) => row.cashRegisterSessionId)
+      .filter(Boolean)
+      .map((value) => String(value));
+
+    const sessions = sessionIds.length
+      ? await CashRegisterSession.find({ _id: { $in: sessionIds } })
+      : [];
+
+    const sessionMap = new Map(sessions.map((session) => [String(session._id), session]));
+    const userIds = new Set<string>();
+
+    for (const row of rows) {
+      if (row.createdByUserId) {
+        userIds.add(String(row.createdByUserId));
+      }
+    }
+
+    for (const session of sessions) {
+      if (session.openedByUserId) {
+        userIds.add(String(session.openedByUserId));
+      }
+    }
+
+    const users = userIds.size
+      ? await User.find({ _id: { $in: [...userIds] } }).select('name email')
+      : [];
+    const userMap = new Map(users.map((user) => [String(user._id), user]));
+
+    return rows.map((row) =>
+      mapSaleSummaryRow({
+        row,
+        sessionMap,
+        userMap,
+      }),
+    );
+  }
+
+  async getSaleDetail(businessId: string, saleId: string) {
+    const sale = await salesRepository.getSaleDocument(businessId, saleId);
+
+    if (!sale) {
+      throw new AppError('Venta no encontrada', 404);
+    }
+
+    const [items, cashRegisterSession] = await Promise.all([
+      salesRepository.getSaleItems(saleId),
+      sale.cashRegisterSessionId
+        ? CashRegisterSession.findOne({ _id: sale.cashRegisterSessionId, businessId })
+        : null,
+    ]);
+    const sellerUserId = sale.createdByUserId
+      ? String(sale.createdByUserId)
+      : cashRegisterSession?.openedByUserId
+        ? String(cashRegisterSession.openedByUserId)
+        : null;
+    const sellerUser = sellerUserId ? await User.findById(sellerUserId).select('name email') : null;
+
+    const paymentMethod = normalizeLegacyPaymentMethod(String(sale.paymentMethod ?? 'cash'));
+    const paymentBreakdown = normalizePaymentBreakdown({
+      paymentMethod,
+      paymentBreakdown: sale.paymentBreakdown,
+      total: Number(sale.total ?? 0),
+    }).paymentBreakdown;
+
+    const productIds = items.map((item) => item.productId);
+    const products = productIds.length
+      ? await Product.find({ _id: { $in: productIds } }).select('name barcode')
+      : [];
+    const productMap = new Map(products.map((product) => [String(product._id), product]));
+
+    const detailItems = items.map((item) => {
+      const product = productMap.get(String(item.productId));
+      return {
+        id: String(item._id),
+        productId: String(item.productId),
+        name: item.productName || product?.name || 'Producto eliminado',
+        barcode: product?.barcode || '',
+        quantity: item.quantity,
+        price: item.price,
+        total: roundAmount(item.quantity * item.price),
+      };
+    });
+
+    return {
+      id: String(sale._id),
+      status: normalizeSaleStatus(sale.status),
+      ticketNumber: sale.ticketNumber == null ? null : Number(sale.ticketNumber),
+      subtotal: Number(sale.subtotal ?? 0) || detailItems.reduce((sum, item) => sum + item.total, 0),
+      discountPercentage: Number(sale.discountPercentage ?? 0),
+      discountAmount: Number(sale.discountAmount ?? 0),
+      total: Number(sale.total ?? 0),
+      createdAt: sale.createdAt,
+      invoiceType: normalizeInvoiceType(String(sale.invoiceType ?? 'consumer_final')),
+      paymentMethod,
+      paymentBreakdown,
+      itemCount: detailItems.reduce((sum, item) => sum + item.quantity, 0),
+      ticketStatus: normalizeTicketStatus(String(sale.ticketStatus ?? 'not_requested')),
+      billingStatus: normalizeBillingStatus(
+        sale.billingStatus ?? null,
+        sale.invoiceType ?? null,
+        Boolean(sale.fiscalInvoice),
+      ),
+      billingError: sale.billingError ?? null,
+      fiscalInvoice: (sale.fiscalInvoice as FiscalInvoice | null | undefined) ?? null,
+      soldBy: mapUserSummary(sellerUser),
+      customer: mapCustomerSnapshot(sale.customerSnapshot ?? null),
+      cashRegisterSession: cashRegisterSession ? mapSessionSummary(cashRegisterSession) : null,
+      ticketPayload: sale.ticketPayload ?? null,
+      items: detailItems,
+    };
+  }
+
+  async deleteSale(businessId: string, saleId: string) {
+    const session = await mongoose.startSession();
+
+    try {
+      session.startTransaction();
+
+      const sale = await salesRepository.getSaleDocument(businessId, saleId, session);
+      if (!sale) {
+        throw new AppError('Venta no encontrada', 404);
+      }
+      const items = await salesRepository.getSaleItems(saleId, session);
+
+      if (sale.cashRegisterSessionId) {
+        const cashSession = await CashRegisterSession.findOne({
+          _id: sale.cashRegisterSessionId,
+          businessId,
+        }).session(session);
+
+        if (cashSession) {
+          const paymentBreakdown = normalizePaymentBreakdown({
+            paymentMethod: normalizeLegacyPaymentMethod(String(sale.paymentMethod ?? 'cash')),
+            paymentBreakdown: sale.paymentBreakdown,
+            total: Number(sale.total ?? 0),
+          }).paymentBreakdown;
+
+          cashSession.salesCount = Math.max(0, Number(cashSession.salesCount ?? 0) - 1);
+          cashSession.salesTotal = roundAmount(
+            Math.max(0, Number(cashSession.salesTotal ?? 0) - Number(sale.total ?? 0)),
+          );
+
+          for (const entry of paymentBreakdown) {
+            const current = Number(cashSession.paymentTotals?.[entry.method] ?? 0);
+            cashSession.paymentTotals[entry.method] = roundAmount(
+              Math.max(0, current - Number(entry.amount ?? 0)),
+            );
+          }
+
+          const cashAllocation = paymentBreakdown.find((entry) => entry.method === 'cash');
+          if (cashAllocation) {
+            cashSession.expectedCash = roundAmount(
+              Math.max(0, Number(cashSession.expectedCash ?? 0) - Number(cashAllocation.amount ?? 0)),
+            );
+          }
+
+          if (cashSession.status === 'closed' && cashSession.actualCash != null) {
+            cashSession.difference = roundAmount(Number(cashSession.actualCash) - Number(cashSession.expectedCash));
+          }
+
+          await cashSession.save({ session });
+        }
+      }
+
+      if (items.length) {
+        for (const item of items) {
+          await Product.updateOne(
+            { _id: item.productId, businessId },
+            { $inc: { stock: item.quantity } },
+            { session },
+          );
+        }
+
+        await StockMovement.insertMany(
+          items.map((item) => ({
+            productId: item.productId,
+            businessId,
+            type: 'IN',
+            quantity: item.quantity,
+            reason: 'ADJUSTMENT',
+          })),
+          { session },
+        );
+      }
+
+      await Sale.deleteOne({ _id: sale._id, businessId }).session(session);
+      await salesRepository.deleteSaleItems(String(sale._id), session);
+
+      await session.commitTransaction();
+    } catch (error) {
+      await session.abortTransaction();
+      throw error;
+    } finally {
+      await session.endSession();
+    }
+  }
+}
+
+export const salesService = new SalesService();

@@ -1,0 +1,22 @@
+{
+  "name": "POS-Milan",
+  "short_name": "Milan",
+  "description": "Punto de venta de Perfumería Milan.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#faf5ed",
+  "theme_color": "#513d30",
+  "icons": [
+    {
+      "src": "/milan-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

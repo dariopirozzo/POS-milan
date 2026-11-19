@@ -1,0 +1,98 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import {
+  createSale,
+  deleteSale,
+  getSaleDetail,
+  issueFiscalTicket,
+  listSales,
+  retrySaleBilling,
+} from '../controllers/sales.controller';
+import { authMiddleware } from '../middlewares/auth.middleware';
+import { validate } from '../middlewares/validate.middleware';
+
+const router = Router();
+const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/);
+const MAX_SALE_UNITS = 100;
+
+const paymentMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_card', 'mixed', 'card', 'mercadopago']);
+const invoiceTypeSchema = z.enum(['consumer_final', 'fiscal_ticket']);
+
+const createSaleBodySchema = z
+  .object({
+    clientReference: z.string().trim().min(1).max(120).optional(),
+    invoiceType: invoiceTypeSchema.optional(),
+    paymentMethod: paymentMethodSchema,
+    customerId: objectIdSchema.optional(),
+    discountPercentage: z.number().min(0).max(100).optional(),
+    paymentBreakdown: z
+      .array(
+        z.object({
+          method: paymentMethodSchema.exclude(['mixed']),
+          amount: z.number().min(0),
+        }),
+      )
+      .optional(),
+    printRequested: z.boolean().optional(),
+    items: z
+      .array(
+        z.object({
+          productId: objectIdSchema,
+          quantity: z.number().int().positive(),
+          price: z.number().min(0).optional(),
+        }),
+      )
+      .min(1)
+      .max(MAX_SALE_UNITS, `La venta no puede superar ${MAX_SALE_UNITS} productos en líneas de detalle`),
+  })
+  .superRefine((data, ctx) => {
+    const totalUnits = data.items.reduce((sum, item) => sum + item.quantity, 0);
+
+    if (totalUnits > MAX_SALE_UNITS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: `La venta no puede superar ${MAX_SALE_UNITS} unidades en total`,
+      });
+    }
+  });
+
+const createSaleSchema = z.object({
+  body: createSaleBodySchema,
+  params: z.object({}),
+  query: z.object({}),
+});
+
+const listSalesSchema = z.object({
+  body: z.object({}),
+  params: z.object({}),
+  query: z.object({
+    limit: z.string().regex(/^\d+$/).optional(),
+  }),
+});
+
+const saleIdParamsSchema = z.object({
+  body: z.object({}),
+  params: z.object({
+    id: objectIdSchema,
+  }),
+  query: z.object({}),
+});
+
+const retrySaleBillingSchema = z.object({
+  body: z.unknown().optional(),
+  params: z.object({
+    id: objectIdSchema,
+  }),
+  query: z.object({}),
+});
+
+router.use(authMiddleware);
+router.get('/', validate(listSalesSchema), listSales);
+router.get('/:id', validate(saleIdParamsSchema), getSaleDetail);
+router.delete('/:id', validate(saleIdParamsSchema), deleteSale);
+router.post('/:id/retry-billing', validate(retrySaleBillingSchema), retrySaleBilling);
+router.post('/:id/issue-fiscal-ticket', validate(retrySaleBillingSchema), issueFiscalTicket);
+router.post('/', validate(createSaleSchema), createSale);
+
+export const salesRoutes = router;

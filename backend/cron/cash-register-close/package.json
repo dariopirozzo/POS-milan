@@ -1,0 +1,14 @@
+{
+  "name": "pos-milan-cash-register-cron",
+  "private": true,
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "start": "node close-expired-cash-registers.js"
+  },
+  "dependencies": {
+    "mongoose": "^8.5.2"
+  }
+}

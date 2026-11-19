@@ -1,0 +1,47 @@
+{
+  "name": "pos-milan-backend",
+  "version": "1.0.0",
+  "description": "Backend del punto de venta de Milan",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx src/server.ts",
+    "dev:watch": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "deploy": "node scripts/railway-deploy.js",
+    "deploy:ci": "node scripts/railway-deploy.js --ci",
+    "db:migrate": "node scripts/migrate-mongodb.js",
+    "jobs:close-cash-registers": "tsx src/jobs/close-expired-cash-registers.ts",
+    "afip:create-cert": "node scripts/create-afipsdk-cert.js",
+    "afip:authorize-ws": "node scripts/authorize-afipsdk-web-service.js",
+    "afip:create-sales-point": "node scripts/create-afipsdk-sales-point.js",
+    "railway:login": "railway login -b",
+    "railway:link": "railway link",
+    "railway:status": "railway status",
+    "railway:domain": "railway domain",
+    "db:init:local": "tsx scripts/init-local-database.ts"
+  },
+  "dependencies": {
+    "@afipsdk/afip.js": "^1.2.3",
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.5.2",
+    "qrcode": "^1.5.4",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@railway/cli": "^4.33.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.6",
+    "@types/node": "^22.7.4",
+    "@types/qrcode": "^1.5.6",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.2"
+  }
+}

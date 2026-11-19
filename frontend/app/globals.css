@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+:root {
+  --milky-coffee: #947c64;
+  --roasted-peach: #cba18f;
+  --whole-wheat: #e0d2bd;
+  --eucalyptus: #93a79f;
+  --cream: #f1d4a9;
+  --coffee-soft: #f2e8dd;
+  --peach-soft: #f7e7df;
+  --eucalyptus-soft: #e6efea;
+  --cream-soft: #fbefda;
+  --milan-font: "PT Sans", sans-serif;
+
+  --background: #faf5ed;
+  --foreground: #332820;
+  --primary: #88674c;
+  --primary-hover: #73553e;
+  --primary-strong: #513d30;
+  --primary-soft: color-mix(in srgb, var(--whole-wheat) 65%, white);
+  --secondary: #53473e;
+  --tertiary: var(--cream);
+  --neutral: #706054;
+  --card: rgba(255, 252, 247, 0.92);
+  --card-strong: #fffcf7;
+  --border: var(--whole-wheat);
+  --border-strong: #c7b29d;
+  --muted: #695a50;
+  --danger: #a33b36;
+  --success: #396351;
+  --ring: rgba(136, 103, 76, 0.28);
+  --shadow-sm: 0 8px 24px -18px rgba(81, 61, 48, 0.28);
+  --shadow-lg: 0 28px 70px -42px rgba(81, 61, 48, 0.42);
+  --milan-header: linear-gradient(120deg, #443127, #6b4d38 62%, #75553e);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--milan-font);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+}
+
+html,
+body {
+  min-height: 100vh;
+  margin: 0;
+  overflow-x: hidden;
+  width: 100%;
+}
+
+body {
+  background:
+    radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--roasted-peach) 30%, transparent), transparent 28rem),
+    radial-gradient(circle at 100% 18%, color-mix(in srgb, var(--cream) 48%, transparent), transparent 32rem),
+    var(--background);
+  color: var(--foreground);
+  font-family: var(--milan-font);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+::selection {
+  background: var(--whole-wheat);
+}
+
+:focus-visible {
+  outline-color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+::-webkit-scrollbar {
+  height: 10px;
+  width: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(81, 61, 48, 0.24);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
