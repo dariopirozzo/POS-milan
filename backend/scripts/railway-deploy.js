@@ -152,7 +152,7 @@ function collectRailwayVariables() {
   for (const [key, rawValue] of Object.entries(envValues)) {
     const value = String(rawValue).trim();
 
-    if (!value || skipKeys.has(key)) {
+    if (!value || skipKeys.has(key) || key.startsWith('ARCA_') || key.startsWith('AFIPSDK_')) {
       continue;
     }
 

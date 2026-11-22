@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { salesHistoryService } from '../services/sales-history.service';
 import { salesService } from '../services/sales.service';
 import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils/appError';
@@ -47,4 +48,19 @@ export const deleteSale = asyncHandler(async (req: Request, res: Response) => {
   const { businessId } = assertUserBusiness(req);
   await salesService.deleteSale(businessId, req.params.id);
   res.status(204).send();
+});
+
+export const recordAccountReceipt = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId, userId } = assertUserBusiness(req);
+  res.json(await salesService.recordAccountReceipt(businessId, userId, req.params.id, req.body));
+});
+
+
+export const listSalesHistory = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId } = assertUserBusiness(req);
+  res.json(await salesHistoryService.list(businessId, String(req.query.from), String(req.query.to), Number(req.query.page ?? 1), 12));
+});
+
+export const getHistoricalSale = asyncHandler(async (req: Request, res: Response) => {
+  res.json(await salesHistoryService.getLegacy(assertUserBusiness(req).businessId, Number(req.params.id)));
 });

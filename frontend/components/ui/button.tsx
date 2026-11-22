@@ -14,13 +14,13 @@ const buttonVariants = cva(
         secondary:
           "bg-[var(--secondary)] text-white shadow-[var(--shadow-sm)] hover:bg-[var(--primary-strong)]",
         outline:
-          "border border-[var(--border-strong)] bg-white/90 text-[var(--foreground)] shadow-[var(--shadow-sm)] hover:border-[var(--primary)] hover:bg-white",
+          "border border-[var(--border-strong)] bg-white text-[var(--foreground)] shadow-[var(--shadow-sm)] hover:border-[var(--primary)] hover:bg-[var(--background)]",
         ghost:
-          "bg-transparent text-[var(--secondary)] hover:bg-white/80",
+          "bg-transparent text-[var(--secondary)] hover:bg-[var(--background)]",
         destructive:
           "bg-[var(--danger)] text-white shadow-[0_14px_24px_-18px_rgba(212,61,51,0.7)] hover:bg-[#bf3128]",
         success:
-          "bg-[var(--success)] text-white shadow-[var(--shadow-sm)] hover:bg-[#325544]",
+          "bg-[var(--success)] text-white shadow-[var(--shadow-sm)] hover:bg-[var(--success-hover)]",
         warning:
           "bg-[var(--tertiary)] text-[#402800] shadow-[var(--shadow-sm)] hover:bg-[var(--whole-wheat)]",
       },

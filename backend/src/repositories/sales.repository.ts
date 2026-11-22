@@ -1,5 +1,6 @@
 import { ClientSession, Types } from 'mongoose';
 import { Sale, type ISaleCustomerSnapshot } from '../models/Sale';
+import type { VatTreatment } from '../models/Product';
 import { SaleItem } from '../models/SaleItem';
 
 export class SalesRepository {
@@ -18,6 +19,7 @@ export class SalesRepository {
       invoiceType: 'consumer_final' | 'fiscal_ticket';
       paymentMethod: 'cash' | 'transfer' | 'credit_card' | 'debit_card' | 'mixed';
       paymentBreakdown: Array<{ method: 'cash' | 'transfer' | 'credit_card' | 'debit_card'; amount: number }>;
+      initialPayment?: number;
       clientReference?: string;
       cashRegisterSessionId?: string;
       billingStatus: 'not_applicable' | 'pending' | 'billed';
@@ -42,6 +44,7 @@ export class SalesRepository {
       invoiceType: data.invoiceType,
       paymentMethod: data.paymentMethod,
       paymentBreakdown: data.paymentBreakdown,
+      initialPayment: data.initialPayment,
       clientReference: data.clientReference,
       cashRegisterSessionId: data.cashRegisterSessionId,
       billingStatus: data.billingStatus,
@@ -66,6 +69,7 @@ export class SalesRepository {
       productName?: string;
       quantity: number;
       price: number;
+      vatTreatment?: VatTreatment | null;
     }>,
     session?: ClientSession | null
   ) {
@@ -76,14 +80,15 @@ export class SalesRepository {
     return SaleItem.insertMany(items);
   }
 
-  async listSales(businessId: string, limit = 100) {
+  async listSales(businessId: string, limit = 100, ids?: Types.ObjectId[]) {
     return Sale.aggregate([
       {
         $match: {
           businessId: new Types.ObjectId(businessId),
+          ...(ids ? { _id: { $in: ids } } : {}),
         },
       },
-      { $sort: { createdAt: -1 } },
+      { $sort: { createdAt: -1, _id: -1 } },
       { $limit: limit },
       {
         $lookup: {
@@ -105,6 +110,7 @@ export class SalesRepository {
           invoiceType: 1,
           paymentMethod: 1,
           paymentBreakdown: 1,
+          initialPayment: 1,
           createdByUserId: 1,
           customerId: 1,
           customerSnapshot: 1,
@@ -148,7 +154,11 @@ export class SalesRepository {
     }
   ) {
     return Sale.findOneAndUpdate(
-      { _id: saleId, businessId },
+      {
+        _id: saleId,
+        businessId,
+        ...(data.billingStatus === 'pending' ? { billingStatus: { $ne: 'billed' } } : {}),
+      },
       {
         $set: {
           billingStatus: data.billingStatus,

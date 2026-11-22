@@ -1,6 +1,7 @@
 import { apiRequest } from "@/lib/api/client";
 import {
   type AfipTestTicketResponse,
+  type ArcaDiagnosticResponse,
   type ChangePasswordInput,
   type SettingsResponse,
   type UpdateBusinessSettingsInput,
@@ -32,8 +33,13 @@ export function updateBusinessSettings(payload: UpdateBusinessSettingsInput) {
   });
 }
 
-export function createAfipTestTicket() {
+export function diagnoseArca() {
+  return apiRequest<ArcaDiagnosticResponse>("/settings/business/arca/diagnostic");
+}
+
+export function createAfipTestTicket(reference: string) {
   return apiRequest<AfipTestTicketResponse>("/settings/business/arca/test-ticket", {
     method: "POST",
+    body: { reference },
   });
 }

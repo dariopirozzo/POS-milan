@@ -3,6 +3,10 @@ import { Schema, model, Document, Types } from 'mongoose';
 export interface IPurchase extends Document {
   businessId: Types.ObjectId;
   supplier: string;
+  supplierId?: Types.ObjectId;
+  purchaseNumber?: number;
+  invoiceNumber?: string;
+  notes?: string;
   total: number;
   createdAt: Date;
   updatedAt: Date;
@@ -12,6 +16,10 @@ const purchaseSchema = new Schema<IPurchase>(
   {
     businessId: { type: Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
     supplier: { type: String, required: true, trim: true },
+    supplierId: { type: Schema.Types.ObjectId, ref: 'Supplier', index: true },
+    purchaseNumber: { type: Number, min: 1 },
+    invoiceNumber: { type: String, trim: true },
+    notes: { type: String, trim: true },
     total: { type: Number, required: true, min: 0 },
   },
   {

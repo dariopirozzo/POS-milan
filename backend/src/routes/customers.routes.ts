@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { profileTextFields } from '../utils/customer-profile';
 import {
   createCustomer,
   deleteCustomer,
   getCustomer,
+  getCustomerDsiHistory,
+  getCustomerAccount,
   listCustomers,
   updateCustomer,
 } from '../controllers/customers.controller';
@@ -12,6 +15,14 @@ import { validate } from '../middlewares/validate.middleware';
 
 const router = Router();
 const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/);
+
+const customerProfileSchema = z.object({
+  ...Object.fromEntries(profileTextFields.map(key => [key, z.string().trim().max(200).optional()])),
+  birthDate: z.union([z.string().date(), z.literal('')]).optional(),
+  creditAmount: z.number().finite().min(0).nullable().optional(),
+  discountPercentage: z.number().min(0).max(100).nullable().optional(),
+  billingPercentage: z.number().min(0).max(100).nullable().optional(),
+});
 
 const customerBodySchema = z.object({
   name: z.string().min(2),
@@ -22,6 +33,7 @@ const customerBodySchema = z.object({
   conditionIvaReceptorId: z.number().int().positive().optional(),
   address: z.string().optional(),
   notes: z.string().optional(),
+  profile: customerProfileSchema.optional(),
 });
 
 const listCustomersSchema = z.object({
@@ -29,6 +41,7 @@ const listCustomersSchema = z.object({
   params: z.object({}),
   query: z.object({
     search: z.string().optional(),
+    includeArchived: z.enum(["true", "false"]).optional(),
   }),
 });
 
@@ -47,7 +60,7 @@ const createCustomerSchema = z.object({
 });
 
 const updateCustomerSchema = z.object({
-  body: customerBodySchema.partial().refine((data) => Object.keys(data).length > 0, {
+  body: customerBodySchema.partial().extend({ inactive: z.boolean().optional() }).refine((data) => Object.keys(data).length > 0, {
     message: 'Enviá al menos un campo para actualizar',
   }),
   params: z.object({
@@ -59,9 +72,18 @@ const updateCustomerSchema = z.object({
 router.use(authMiddleware);
 
 router.get('/', validate(listCustomersSchema), listCustomers);
+router.get('/:id/dsi', validate(customerIdSchema.extend({
+  query: z.object({
+    series: z.enum(['ventas', 'recibos']).optional(),
+    before: z.string().regex(/^\d{1,10}$/).optional(),
+  }),
+})), getCustomerDsiHistory);
+router.get('/:id/account', validate(customerIdSchema), getCustomerAccount);
 router.get('/:id', validate(customerIdSchema), getCustomer);
 router.post('/', validate(createCustomerSchema), createCustomer);
 router.put('/:id', validate(updateCustomerSchema), updateCustomer);
-router.delete('/:id', validate(customerIdSchema), deleteCustomer);
+router.delete('/:id', validate(customerIdSchema.extend({
+  body: z.object({}).optional(),
+})), deleteCustomer);
 
 export const customersRoutes = router;

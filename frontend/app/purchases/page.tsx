@@ -1,16 +1,19 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { PurchaseDetailModal, type PurchaseRow } from "@/components/purchases/purchase-detail-modal";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CalendarDays,
-  ChartNoAxesCombined,
-  ChevronLeft,
-  ChevronRight,
+  Check,
   Eye,
-  ReceiptText,
+  Minus,
+  Package,
+  Plus,
+  Search,
+  ShoppingBasket,
   Trash2,
+  X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -18,6 +21,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -27,857 +32,892 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  useDeleteSale,
-  useIssueSaleFiscalTicket,
-  useRetrySaleBilling,
-  useSaleDetail,
-  useSales,
-} from "@/lib/hooks/use-sales";
+import { Textarea } from "@/components/ui/textarea";
+import type { Product } from "@/lib/api";
+import { apiRequest } from "@/lib/api/client";
+import { getProductByBarcode, matchesBarcode } from "@/lib/api/products";
+import { getSuppliers, type Supplier } from "@/lib/api/suppliers";
+import { useProducts } from "@/lib/hooks/use-products";
 import { useSettings } from "@/lib/hooks/use-settings";
-import { getSalesInsightsByRange } from "@/lib/api/analytics";
-import { buildArcaQrUrl } from "@/lib/printing/arca-qr";
-import {
-  createSaleReceiptPreview,
-  downloadSaleReceiptPdf,
-  tryPrintSaleReceipt,
-} from "@/lib/printing/sale-receipt";
-import { formatCurrency } from "@/lib/utils";
+import { useUsbBarcodeScanner } from "@/lib/hooks/use-usb-barcode-scanner";
+import { downloadPurchaseOrderPdf } from "@/lib/printing/purchase-order-pdf";
+import { formatCurrency, matchesSearchTokens, normalizeSearchText } from "@/lib/utils";
+import { useStore } from "@/store/useStore";
 
-const PAYMENT_LABELS = {
-  cash: "Efectivo",
-  transfer: "Transferencia",
-  credit_card: "Tarjeta de crédito",
-  debit_card: "Tarjeta de débito",
-  mixed: "Mixto",
-} as const;
-
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat("es-AR", {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
-
-function toDateInputValue(date: Date) {
-  const tzOffsetMs = date.getTimezoneOffset() * 60 * 1000;
-  return new Date(date.getTime() - tzOffsetMs).toISOString().slice(0, 10);
-}
-
-const BILLING_BADGES = {
-  billed: {
-    label: "Facturado",
-    variant: "success" as const,
-    tooltip: "La operación cuenta con un comprobante fiscal autorizado por ARCA.",
-  },
-  pending: {
-    label: "Pendiente",
-    variant: "warning" as const,
-    tooltip: "La facturación todavía no fue autorizada. Podés reintentar la emisión.",
-  },
-  not_applicable: {
-    label: "No fiscal",
-    variant: "outline" as const,
-    tooltip: "La venta fue registrada como consumidor final y todavía no tiene comprobante fiscal.",
-  },
+type PurchaseList = { items: PurchaseRow[]; total: number; page: number };
+type CreatePurchaseResponse = {
+  purchase: {
+    _id: string;
+    supplier: string;
+    total: number;
+    purchaseNumber?: number;
+    invoiceNumber?: string;
+    notes?: string;
+    createdAt: string;
+  };
+  itemDetails: Array<{
+    productId: string;
+    name: string;
+    barcode?: string;
+    quantity: number;
+    cost: number;
+    price: number;
+  }>;
+  supplierDetails: {
+    name: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    documentNumber?: string;
+  };
 };
 
-const SALES_PAGE_SIZE = 12;
-const ALL_TIME_SALES_FROM = "1970-01-01";
+type PurchaseCartItem = {
+  product: Product;
+  quantity: number;
+  cost: string;
+  price: string;
+};
 
-function formatSaleDate(value: string) {
-  return new Intl.DateTimeFormat("es-AR", {
-    day: "2-digit",
-    month: "short",
-    year: "2-digit",
-  }).format(new Date(value));
+function getInitials(name: string) {
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
 }
 
-function formatSaleTime(value: string) {
-  return new Intl.DateTimeFormat("es-AR", {
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
+function normalizeBarcode(value: string) {
+  return value.trim().replace(/\s+/g, "").toLowerCase();
 }
 
 export default function PurchasesPage() {
-  const { data: sales, isLoading, isError } = useSales();
+  const queryClient = useQueryClient();
   const { data: settings } = useSettings();
-  const retryBilling = useRetrySaleBilling();
-  const issueFiscalTicket = useIssueSaleFiscalTicket();
-  const deleteSale = useDeleteSale();
-  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
-  const [fromDate, setFromDate] = useState(() => toDateInputValue(new Date()));
-  const [toDate, setToDate] = useState(() => toDateInputValue(new Date()));
-  const [isFilterActive, setIsFilterActive] = useState(false);
-  const [saleToDeleteId, setSaleToDeleteId] = useState<string | null>(null);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [salePreview, setSalePreview] = useState<{ url: string; fileName: string } | null>(null);
-  const salePreviewCleanupRef = useRef<(() => void) | null>(null);
-  const salePreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const saleDetail = useSaleDetail(selectedSaleId);
-  const isSaleDetailLoading = saleDetail.isLoading || (saleDetail.isFetching && !saleDetail.data);
-  const salesCountFrom = isFilterActive ? fromDate : ALL_TIME_SALES_FROM;
-  const salesCountTo = isFilterActive ? toDate : toDateInputValue(new Date());
-  const salesInsights = useQuery({
-    queryKey: ["sales-insights-range", { fromDate: salesCountFrom, toDate: salesCountTo }],
-    queryFn: () => getSalesInsightsByRange(salesCountFrom, salesCountTo),
-    enabled: Boolean(salesCountFrom && salesCountTo),
+  const setSuppressGlobalScanner = useStore((state) => state.setSuppressGlobalScanner);
+
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<PurchaseRow | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const [supplierQuery, setSupplierQuery] = useState("");
+  const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
+  const [supplierDropdownOpen, setSupplierDropdownOpen] = useState(false);
+  const [productSearch, setProductSearch] = useState("");
+  const [cart, setCart] = useState<PurchaseCartItem[]>([]);
+  const [notes, setNotes] = useState("");
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [isResolvingScan, setIsResolvingScan] = useState(false);
+
+  const productSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScannedRef = useRef<{ code: string; at: number } | null>(null);
+
+  const purchases = useQuery({
+    queryKey: ["purchases", page],
+    queryFn: ({ signal }) => apiRequest<PurchaseList>(`/purchases?page=${page}`, { signal }),
   });
-  const visibleSales = (sales ?? []).filter((sale) => {
-    if (sale.status === "cancelled") {
-      return false;
-    }
-
-    if (!isFilterActive) {
-      return true;
-    }
-
-    const saleDate = toDateInputValue(new Date(sale.createdAt));
-    return saleDate >= fromDate && saleDate <= toDate;
+  const suppliers = useQuery({
+    queryKey: ["suppliers"],
+    queryFn: ({ signal }) => getSuppliers(signal),
+    enabled: creating,
   });
-  const totalPages = Math.max(1, Math.ceil(visibleSales.length / SALES_PAGE_SIZE));
-  const safeCurrentPage = Math.min(currentPage, totalPages);
-  const paginatedSales = visibleSales.slice(
-    (safeCurrentPage - 1) * SALES_PAGE_SIZE,
-    safeCurrentPage * SALES_PAGE_SIZE,
-  );
-
-  useEffect(
-    () => () => {
-      salePreviewCleanupRef.current?.();
-      salePreviewCleanupRef.current = null;
-    },
-    [],
-  );
-
+  const productsQuery = useProducts();
   useEffect(() => {
-    if (!saleDetail.data) {
-      return;
+    setSuppressGlobalScanner(creating);
+    return () => setSuppressGlobalScanner(false);
+  }, [creating, setSuppressGlobalScanner]);
+
+  const activeSuppliers = useMemo(
+    () => (suppliers.data ?? []).filter((supplier) => !supplier.inactive),
+    [suppliers.data],
+  );
+
+  const filteredSuppliers = useMemo(() => {
+    const query = normalizeSearchText(supplierQuery);
+    if (!query) {
+      return activeSuppliers.slice(0, 8);
     }
+    return activeSuppliers
+      .filter((supplier) =>
+        matchesSearchTokens(
+          query,
+          supplier.name,
+          supplier.documentNumber ?? "",
+          supplier.phone ?? "",
+        ),
+      )
+      .slice(0, 8);
+  }, [activeSuppliers, supplierQuery]);
 
-    let cancelled = false;
+  const visibleProducts = useMemo(() => {
+    const list = productsQuery.data ?? [];
+    const query = normalizeSearchText(productSearch);
+    if (!query) {
+      return list.slice(0, 30);
+    }
+    return list
+      .filter(
+        (product) =>
+          matchesBarcode(product, query) ||
+          matchesSearchTokens(
+            query,
+            product.name,
+            product.barcode ?? "",
+            ...(product.alternateBarcodes ?? []),
+          ),
+      )
+      .slice(0, 40);
+  }, [productSearch, productsQuery.data]);
 
-    createSaleReceiptPreview(saleDetail.data)
-      .then((preview) => {
-        if (cancelled) {
-          preview.cleanup?.();
-          return;
-        }
-        salePreviewCleanupRef.current?.();
-        salePreviewCleanupRef.current = preview.cleanup ?? null;
-        setSalePreview({ url: preview.url, fileName: preview.fileName });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSalePreview(null);
-        }
+  const addProductToCart = useCallback((product: Product) => {
+    setCart((current) => {
+      const existing = current.find((item) => item.product.id === product.id);
+      if (existing) {
+        return current.map((item) =>
+          item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item,
+        );
+      }
+      return [
+        {
+          product,
+          quantity: 1,
+          cost: String(product.cost ?? 0),
+          price: String(product.price ?? 0),
+        },
+        ...current,
+      ];
+    });
+  }, []);
+
+  const handleBarcodeInput = useCallback(
+    async (rawCode: string, source: "usb" | "manual") => {
+      const code = normalizeBarcode(rawCode);
+      if (!code) return;
+
+      const now = Date.now();
+      const last = lastScannedRef.current;
+      if (last && last.code === code && now - last.at < 1000) {
+        return;
+      }
+      lastScannedRef.current = { code, at: now };
+
+      const list = productsQuery.data ?? [];
+      const cached = list.find((product) => matchesBarcode(product, code));
+      let matched = cached ?? null;
+
+      if (!matched) {
+        setIsResolvingScan(true);
+        matched = await getProductByBarcode(code).catch(() => null);
+        setIsResolvingScan(false);
+      }
+
+      if (!matched) {
+        toast.error(`No se encontró ningún producto con el código ${code}.`);
+        return;
+      }
+
+      addProductToCart(matched);
+      setProductSearch("");
+      toast.success(
+        `Agregado: ${matched.name}${source === "usb" ? " (escáner)" : ""}`,
+      );
+    },
+    [addProductToCart, productsQuery.data],
+  );
+
+  useUsbBarcodeScanner({
+    enabled: creating && !isResolvingScan,
+    onScan: (code) => {
+      void handleBarcodeInput(code, "usb");
+    },
+  });
+
+  const updateCartItem = (
+    productId: string,
+    patch: Partial<Pick<PurchaseCartItem, "quantity" | "cost" | "price">>,
+  ) => {
+    setCart((current) =>
+      current.map((item) => (item.product.id === productId ? { ...item, ...patch } : item)),
+    );
+  };
+
+  const removeCartItem = (productId: string) => {
+    setCart((current) => current.filter((item) => item.product.id !== productId));
+  };
+
+  const closeCreateModal = () => {
+    setCreating(false);
+    setSupplierQuery("");
+    setSelectedSupplier(null);
+    setSupplierDropdownOpen(false);
+    setProductSearch("");
+    setCart([]);
+    setNotes("");
+    setInvoiceNumber("");
+  };
+
+  const create = useMutation({
+    mutationFn: () =>
+      apiRequest<CreatePurchaseResponse>("/purchases", {
+        method: "POST",
+        body: {
+          supplierId: selectedSupplier!.id,
+          invoiceNumber: invoiceNumber.trim(),
+          notes: notes.trim() || undefined,
+          items: cart.map((item) => ({
+            productId: item.product.id,
+            quantity: item.quantity,
+            cost: Number(item.cost),
+            price: Number(item.price),
+          })),
+        },
+      }),
+    onSuccess: (response) => {
+      const hasPriceChanges = cart.some(
+        (item) => Number(item.price) !== Number(item.product.price),
+      );
+      void queryClient.invalidateQueries({ queryKey: ["purchases"] });
+      void queryClient.invalidateQueries({ queryKey: ["supplier-purchases"] });
+      if (hasPriceChanges) {
+        void queryClient.invalidateQueries({ queryKey: ["products"] });
+      }
+
+      const orderNumber = response.purchase.invoiceNumber || (response.purchase.purchaseNumber
+        ? String(response.purchase.purchaseNumber).padStart(4, "0")
+        : response.purchase._id.slice(-6).toUpperCase());
+
+      downloadPurchaseOrderPdf({
+        orderNumber,
+        date: response.purchase.createdAt,
+        supplier: response.supplierDetails,
+        business: {
+          name: settings?.business.name ?? "Milan",
+          address: settings?.business.address ?? "",
+          cuil: settings?.business.arcaCuil ?? "",
+          email: settings?.profile.email ?? "",
+        },
+        items: response.itemDetails.map((item) => ({
+          description: item.name,
+          barcode: item.barcode,
+          quantity: item.quantity,
+          unitCost: item.cost,
+        })),
+        notes: response.purchase.notes,
+        total: response.purchase.total,
       });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [saleDetail.data]);
+      toast.success(
+        hasPriceChanges
+          ? "Compra registrada, precios actualizados y PDF generado (sin modificar stock)."
+          : "Compra registrada y comprobante PDF generado (sin modificar stock).",
+      );
+      closeCreateModal();
+      setPage(1);
+    },
+    onError: (error) => toast.error(error.message),
+  });
 
-  const handleRetryBilling = async (saleId: string) => {
-    try {
-      const sale = await retryBilling.mutateAsync(saleId);
-
-      if (sale.billingStatus === "billed") {
-        toast.success("La venta se facturó correctamente.");
-        return;
-      }
-
-      toast.warning(sale.billingError ?? "La venta sigue pendiente de facturación.");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo reintentar la facturación.";
-      toast.error(message);
-    }
-  };
-
-  const handleDeleteSale = async () => {
-    if (!saleToDeleteId) {
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!invoiceNumber.trim()) {
+      toast.error("Ingresá el número de factura.");
       return;
     }
-
-    try {
-      await deleteSale.mutateAsync(saleToDeleteId);
-      if (selectedSaleId === saleToDeleteId) {
-        closeSaleDetail();
-      }
-      setSaleToDeleteId(null);
-      toast.success("Venta eliminada.");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo eliminar la venta.";
-      toast.error(message);
-    }
-  };
-
-  const handleIssueFiscalTicket = async (saleId: string) => {
-    try {
-      const sale = await issueFiscalTicket.mutateAsync(saleId);
-
-      if (sale.billingStatus === "billed") {
-        toast.success("La venta se facturó y pasó a ticket fiscal.");
-        return;
-      }
-
-      toast.warning(sale.billingError ?? "La venta cambió a fiscal, pero la autorización quedó pendiente.");
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "No se pudo facturar la venta como ticket fiscal.";
-      toast.error(message);
-    }
-  };
-
-  const handleApplyFilter = () => {
-    if (!fromDate || !toDate) {
-      toast.error("Completá ambas fechas.");
+    if (!selectedSupplier) {
+      toast.error("Seleccioná un proveedor de la lista.");
       return;
     }
-
-    if (fromDate > toDate) {
-      toast.error("La fecha desde no puede ser mayor a la fecha hasta.");
+    if (!cart.length) {
+      toast.error("Agregá al menos un producto a la compra.");
       return;
     }
+    const hasInvalidItem = cart.some((item) => {
+      const cost = Number(item.cost);
+      const price = Number(item.price);
+      return (
+        !Number.isSafeInteger(item.quantity) ||
+        item.quantity <= 0 ||
+        item.cost.trim() === "" ||
+        !Number.isFinite(cost) ||
+        cost < 0 ||
+        item.price.trim() === "" ||
+        !Number.isFinite(price) ||
+        price < 0
+      );
+    });
+    if (hasInvalidItem) {
+      toast.error("Revisá las cantidades, costos y precios ingresados.");
+      return;
+    }
+    create.mutate();
+  }
 
-    setIsFilterActive(true);
-    setCurrentPage(1);
-  };
-
-  const handleClearFilter = () => {
-    setIsFilterActive(false);
-    setCurrentPage(1);
-  };
-
-  const closeSaleDetail = () => {
-    setSelectedSaleId(null);
-    setSalePreview(null);
-    salePreviewCleanupRef.current?.();
-    salePreviewCleanupRef.current = null;
-  };
-
-  const salePreviewSrc = saleDetail.data?.fiscalInvoice?.pdfUrl || salePreview?.url || null;
-  const arcaInvoiceUrl = saleDetail.data
-    ? buildArcaQrUrl({
-        businessCuil: settings?.business.arcaCuil ?? null,
-        createdAt: saleDetail.data.createdAt,
-        fiscalInvoice: saleDetail.data.fiscalInvoice,
-      })
-    : null;
+  const cartUnits = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart],
+  );
+  const cartTotal = useMemo(
+    () =>
+      cart.reduce(
+        (sum, item) => sum + item.quantity * (Number.isFinite(Number(item.cost)) ? Number(item.cost) : 0),
+        0,
+      ),
+    [cart],
+  );
 
   return (
-    <AppShell
-      title="Historial de ventas"
-      subtitle="Operaciones, comprobantes y facturación en un solo lugar"
-      headerVariant="sales"
-      headerBadge={salesInsights.isLoading ? "Calculando ventas…" : `${salesInsights.data?.salesCount ?? 0} ventas`}
-      headerBadgeTooltip={
-        isFilterActive
-          ? `Cantidad total de ventas registradas entre ${fromDate} y ${toDate}. No depende de la página visible.`
-          : "Cantidad total de ventas registradas desde el inicio de la actividad hasta hoy. No depende de la paginación."
-      }
-    >
-      <div className="space-y-4">
-        <Card className="border-[#f4dfd3] bg-[linear-gradient(145deg,#ffffff,#fff7f2)]">
-          <CardHeader className="pb-3">
-            <div className="flex items-center gap-3">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#ffe5d6] text-[#b85d30]">
-                <CalendarDays className="h-5 w-5" />
-              </span>
-              <div>
-                <CardTitle>Consultar período</CardTitle>
-                <p className="mt-1 text-xs text-[var(--muted)]">Analizá cantidad, facturación y productos destacados.</p>
-              </div>
+    <AppShell title="Compras" subtitle="Registrá compras y consultá los comprobantes anteriores.">
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+          <CardTitle className="flex items-center gap-2">
+            <ShoppingBasket className="h-5 w-5" /> Compras
+          </CardTitle>
+          <Button onClick={() => setCreating(true)}>
+            <Plus className="h-4 w-4" /> Nueva compra
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-sm text-[var(--muted)]">
+            Las compras registradas no modifican el stock. Al confirmar una compra podés actualizar el precio de venta si cambió y se descarga la orden de compra en PDF.
+          </p>
+          <p className="text-sm text-[var(--muted)]">
+            La orden de pago es un documento por el total del comprobante; no registra un pago efectivo.
+          </p>
+          {purchases.isLoading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-12" />
+              <Skeleton className="h-12" />
+              <Skeleton className="h-12" />
             </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
-              <div className="space-y-2">
-                <label htmlFor="sales-from" className="text-sm font-medium text-[var(--foreground)]">Desde</label>
-                <Input id="sales-from" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="sales-to" className="text-sm font-medium text-[var(--foreground)]">Hasta</label>
-                <Input id="sales-to" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
-              </div>
-              <div className="flex items-end">
-                <Button variant="outline" onClick={handleApplyFilter}>Filtrar</Button>
-              </div>
-              <div className="flex items-end">
-                <Button variant="outline" onClick={handleClearFilter}>Limpiar filtros</Button>
-              </div>
-            </div>
-
-            {isFilterActive && salesInsights.data ? (
-              <div className="grid gap-3 md:grid-cols-3">
-                <div className="rounded-2xl border border-[var(--whole-wheat)] bg-[var(--eucalyptus-soft)] p-4">
-                  <p className="text-xs text-[var(--muted)]">Cantidad de ventas</p>
-                  <p className="text-lg font-semibold">{salesInsights.data.salesCount}</p>
-                </div>
-                <div className="rounded-2xl border border-[#dceade] bg-[#f2faf6] p-4">
-                  <p className="text-xs text-[var(--muted)]">Total vendido</p>
-                  <p className="text-lg font-semibold">{formatCurrency(salesInsights.data.totalSales)}</p>
-                </div>
-                <div className="rounded-2xl border border-[var(--whole-wheat)] bg-[var(--peach-soft)] p-4">
-                  <p className="text-xs text-[var(--muted)]">Producto más vendido</p>
-                  <p className="text-sm font-semibold">
-                    {salesInsights.data.topProduct
-                      ? `${salesInsights.data.topProduct.name} (${salesInsights.data.topProduct.quantitySold})`
-                      : "Sin ventas en el período"}
-                  </p>
-                </div>
-              </div>
-            ) : null}
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#f4dfd3] bg-white/95">
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#ffe5d6] text-[#b85d30]">
-                  <ReceiptText className="h-5 w-5" />
-                </span>
-                <div>
-                  <CardTitle>Ventas registradas</CardTitle>
-                  <p className="mt-1 text-xs text-[var(--muted)]">Comprobantes, pagos y estado fiscal de cada operación.</p>
-                </div>
-              </div>
-              <Badge
-                variant="outline"
-                tooltip="Cantidad de operaciones que se muestran en la página actual de la tabla. Usá los controles inferiores para navegar."
-              ><ChartNoAxesCombined className="mr-1 h-3.5 w-3.5" />{paginatedSales.length} en esta página</Badge>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {isLoading ? <Skeleton className="h-[420px]" /> : null}
-
-            {!isLoading && visibleSales ? (
-              <>
-              <div className="hidden overflow-hidden rounded-2xl border border-[var(--border)] lg:block">
-                <Table className="table-fixed">
-                  <TableHeader>
-                    <TableRow className="bg-[#fbf8f6] hover:bg-[#fbf8f6]">
-                      <TableHead className="w-[17%]">Venta</TableHead>
-                      <TableHead className="w-[14%] text-right">Total</TableHead>
-                      <TableHead className="w-[18%]">Cobro</TableHead>
-                      <TableHead className="w-[21%]">Cliente y vendedor</TableHead>
-                      <TableHead className="w-[20%]">Estado fiscal</TableHead>
-                      <TableHead className="w-[10%] text-right">Acciones</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {paginatedSales.map((sale) => (
-                      <TableRow
-                        key={sale.id}
-                        tabIndex={0}
-                        className="cursor-pointer bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--primary)]"
-                        onClick={() => setSelectedSaleId(sale.id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            setSelectedSaleId(sale.id);
-                          }
-                        }}
-                      >
-                        <TableCell>
-                          <p className="font-semibold text-[var(--foreground)]">{formatSaleDate(sale.createdAt)}</p>
-                          <p className="mt-1 text-xs text-[var(--muted)]">
-                            {formatSaleTime(sale.createdAt)} · {sale.ticketNumber ? `Ticket #${sale.ticketNumber}` : `#${sale.id.slice(-6).toUpperCase()}`}
-                          </p>
-                        </TableCell>
-                        <TableCell className="text-right font-bold tabular-nums text-[var(--foreground)]">
-                          {formatCurrency(sale.total)}
-                        </TableCell>
-                        <TableCell>
-                          <p className="font-medium text-[var(--foreground)]">{PAYMENT_LABELS[sale.paymentMethod]}</p>
-                          <p className="mt-1 text-xs text-[var(--muted)]">
-                            {sale.itemCount} {sale.itemCount === 1 ? "ítem" : "ítems"}
-                            {sale.paymentMethod === "mixed" ? ` · ${sale.paymentBreakdown.length} medios` : ""}
-                          </p>
-                        </TableCell>
-                        <TableCell>
-                          <p className="truncate font-medium text-[var(--foreground)]">{sale.customer?.name ?? "Consumidor final"}</p>
-                          <p className="mt-1 truncate text-xs text-[var(--muted)]">Vendedor: {sale.soldBy?.name ?? "Sin asignar"}</p>
-                        </TableCell>
-                        <TableCell>
-                          <div className="space-y-2">
-                            <Badge
-                              variant={BILLING_BADGES[sale.billingStatus].variant}
-                              tooltip={BILLING_BADGES[sale.billingStatus].tooltip}
-                            >
-                              {BILLING_BADGES[sale.billingStatus].label}
-                            </Badge>
-                            {sale.billingStatus === "pending" ? (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={retryBilling.isPending && retryBilling.variables === sale.id}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void handleRetryBilling(sale.id);
-                                }}
-                              >
-                                {retryBilling.isPending && retryBilling.variables === sale.id
-                                  ? "Reintentando..."
-                                  : "Reintentar"}
-                              </Button>
-                            ) : null}
-                            {sale.billingStatus === "not_applicable" ? (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={issueFiscalTicket.isPending && issueFiscalTicket.variables === sale.id}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void handleIssueFiscalTicket(sale.id);
-                                }}
-                              >
-                                {issueFiscalTicket.isPending && issueFiscalTicket.variables === sale.id
-                                  ? "Facturando..."
-                                  : "Facturar"}
-                              </Button>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button size="icon" variant="ghost" className="h-10 w-10" onClick={(event) => { event.stopPropagation(); setSelectedSaleId(sale.id); }} aria-label="Ver detalle" title="Ver detalle">
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-10 w-10 hover:bg-[#fff1f0]"
-                              disabled={deleteSale.isPending && deleteSale.variables === sale.id}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setSaleToDeleteId(sale.id);
-                              }}
-                              aria-label={`Eliminar venta ${sale.id}`}
-                              title="Eliminar venta"
-                            >
-                              <Trash2 className="h-4 w-4 text-[var(--danger)]" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <div className="space-y-3 lg:hidden">
-                {paginatedSales.map((sale) => (
-                  <article
-                    key={sale.id}
-                    tabIndex={0}
-                    role="button"
-                    onClick={() => setSelectedSaleId(sale.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        setSelectedSaleId(sale.id);
-                      }
-                    }}
-                    className="rounded-2xl border border-[var(--border)] bg-white p-4 shadow-[var(--shadow-sm)] transition hover:border-[#e7bda7] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)]"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-medium text-[var(--muted)]">{formatSaleDate(sale.createdAt)} · {formatSaleTime(sale.createdAt)}</p>
-                        <p className="mt-1 text-xl font-bold tabular-nums text-[var(--foreground)]">{formatCurrency(sale.total)}</p>
-                      </div>
-                      <Badge
-                        variant={BILLING_BADGES[sale.billingStatus].variant}
-                        tooltip={BILLING_BADGES[sale.billingStatus].tooltip}
-                      >{BILLING_BADGES[sale.billingStatus].label}</Badge>
-                    </div>
-                    <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-                      <div><p className="text-xs text-[var(--muted)]">Medio de pago</p><p className="mt-1 font-medium">{PAYMENT_LABELS[sale.paymentMethod]}</p></div>
-                      <div><p className="text-xs text-[var(--muted)]">Productos</p><p className="mt-1 font-medium">{sale.itemCount} {sale.itemCount === 1 ? "ítem" : "ítems"}</p></div>
-                      <div className="col-span-2"><p className="text-xs text-[var(--muted)]">Cliente · vendedor</p><p className="mt-1 truncate font-medium">{sale.customer?.name ?? "Consumidor final"} · {sale.soldBy?.name ?? "Sin asignar"}</p></div>
-                    </div>
-                    <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
-                      {sale.billingStatus === "pending" ? (
-                        <Button size="sm" variant="outline" disabled={retryBilling.isPending && retryBilling.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleRetryBilling(sale.id); }}>Reintentar</Button>
-                      ) : null}
-                      {sale.billingStatus === "not_applicable" ? (
-                        <Button size="sm" variant="outline" disabled={issueFiscalTicket.isPending && issueFiscalTicket.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleIssueFiscalTicket(sale.id); }}>Facturar</Button>
-                      ) : null}
-                      <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); setSelectedSaleId(sale.id); }}><Eye className="h-4 w-4" />Ver detalle</Button>
-                      <Button size="icon" variant="ghost" className="h-10 w-10 hover:bg-[#fff1f0]" onClick={(event) => { event.stopPropagation(); setSaleToDeleteId(sale.id); }} aria-label="Eliminar venta"><Trash2 className="h-4 w-4 text-[var(--danger)]" /></Button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-
-              {visibleSales.length > SALES_PAGE_SIZE ? (
-                <div className="mt-4 flex flex-col gap-3 border-t border-[var(--border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-xs text-[var(--muted)]">
-                    Mostrando {(safeCurrentPage - 1) * SALES_PAGE_SIZE + 1}–{Math.min(safeCurrentPage * SALES_PAGE_SIZE, visibleSales.length)} de {visibleSales.length}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Button variant="outline" size="sm" disabled={safeCurrentPage === 1} onClick={() => setCurrentPage(Math.max(1, safeCurrentPage - 1))}><ChevronLeft className="h-4 w-4" />Anterior</Button>
-                    <span className="min-w-16 text-center text-xs font-semibold">{safeCurrentPage} de {totalPages}</span>
-                    <Button variant="outline" size="sm" disabled={safeCurrentPage === totalPages} onClick={() => setCurrentPage(Math.min(totalPages, safeCurrentPage + 1))}>Siguiente<ChevronRight className="h-4 w-4" /></Button>
-                  </div>
-                </div>
-              ) : null}
-              </>
-            ) : null}
-
-            {!isLoading && visibleSales.length === 0 ? (
-              <div className="rounded-[24px] border border-dashed border-[var(--border)] bg-white/72 p-6 text-sm text-[var(--muted)]">
-                Todavía no hay ventas registradas.
-              </div>
-            ) : null}
-
-            {isError ? (
-              <div className="rounded-[24px] border border-[rgba(212,61,51,0.16)] bg-[rgba(212,61,51,0.08)] p-4 text-sm text-[var(--danger)]">
-                No se pudieron cargar las ventas desde la API.
-              </div>
-            ) : null}
-          </CardContent>
-        </Card>
-      </div>
-
-      {saleToDeleteId ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(28,39,39,0.42)] p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-[28px] border border-[var(--border)] bg-[rgba(248,251,248,0.98)] p-6 shadow-2xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--muted)]">
-              Confirmar eliminación
-            </p>
-            <h3 className="mt-2 text-lg font-semibold text-[var(--foreground)]">
-              ¿Eliminar esta venta?
-            </h3>
-            <p className="mt-2 text-sm text-[var(--muted)]">
-              Esta acción no se puede deshacer.
-            </p>
-            <div className="mt-6 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setSaleToDeleteId(null)}
-                disabled={deleteSale.isPending}
-              >
-                Cancelar
-              </Button>
-              <Button
-                type="button"
-                className="border border-[#d43d33] bg-[#d43d33] text-white hover:bg-[#b9342c]"
-                onClick={() => {
-                  void handleDeleteSale();
-                }}
-                disabled={deleteSale.isPending}
-              >
-                {deleteSale.isPending ? "Eliminando..." : "Eliminar"}
+          ) : purchases.isError ? (
+            <div role="alert" className="space-y-2">
+              <p>No se pudieron cargar las compras: {purchases.error.message}</p>
+              <Button variant="outline" size="sm" onClick={() => void purchases.refetch()}>
+                Reintentar
               </Button>
             </div>
-          </div>
-        </div>
-      ) : null}
-
-      {selectedSaleId ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(28,39,39,0.32)] p-4 backdrop-blur-sm sm:items-center">
-          <div className="max-h-[calc(100vh-2rem)] w-full max-w-4xl overflow-y-auto rounded-[32px] border border-[var(--border)] bg-[rgba(248,251,248,0.96)] p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
-                  Detalle de venta
-                </p>
-                <h3 className="mt-2 text-2xl font-semibold text-[var(--foreground)]">
-                  {selectedSaleId}
-                </h3>
-              </div>
-              <Button variant="outline" onClick={closeSaleDetail}>
-                Cerrar
-              </Button>
-            </div>
-
-            {isSaleDetailLoading ? (
-              <div className="mt-6 grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
-                <Card className="bg-white/95">
-                  <CardHeader className="pb-3">
-                    <CardTitle>Cargando detalle...</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <p className="text-sm text-[var(--muted)]">
-                      Estamos trayendo los ítems, pagos y datos fiscales de la venta.
-                    </p>
-                    <div className="space-y-3">
-                      <Skeleton className="h-12" />
-                      <Skeleton className="h-12" />
-                      <Skeleton className="h-12" />
-                      <Skeleton className="h-12" />
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <div className="space-y-4">
-                  <Card className="bg-white/95">
-                    <CardHeader className="pb-3">
-                      <CardTitle>Resumen</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                      <Skeleton className="h-5" />
-                      <Skeleton className="h-5" />
-                      <Skeleton className="h-5" />
-                      <Skeleton className="h-5" />
-                      <Skeleton className="h-10" />
-                    </CardContent>
-                  </Card>
-
-                  <Card className="bg-white/95">
-                    <CardHeader className="pb-3">
-                      <CardTitle>Acciones</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                      <Skeleton className="h-11" />
-                      <Skeleton className="h-11" />
-                    </CardContent>
-                  </Card>
-                </div>
-              </div>
-            ) : null}
-
-            {saleDetail.isError ? (
-              <Card className="mt-6 bg-white/95">
-                <CardContent className="p-6 text-sm text-[var(--danger)]">
-                  No se pudo cargar el detalle de la venta. Cerrá el modal e intentá abrirlo nuevamente.
-                </CardContent>
-              </Card>
-            ) : null}
-
-            {!isSaleDetailLoading && saleDetail.data ? (
-              <div className="mt-6 grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
-                <Card className="bg-white/95">
-                  <CardHeader className="pb-3">
-                    <CardTitle>Ítems</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Producto</TableHead>
-                            <TableHead>Cantidad</TableHead>
-                            <TableHead>Precio</TableHead>
-                            <TableHead>Total</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {saleDetail.data.items.map((item) => (
-                            <TableRow key={item.id}>
-                              <TableCell>
-                                <div>
-                                  <p className="font-medium text-[var(--foreground)]">{item.name}</p>
-                                  <p className="text-xs text-[var(--muted)]">
-                                    {item.barcode || "Ítem manual"}
-                                  </p>
-                                </div>
-                              </TableCell>
-                              <TableCell>{item.quantity}</TableCell>
-                              <TableCell>{formatCurrency(item.price)}</TableCell>
-                              <TableCell>{formatCurrency(item.total)}</TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <div className="space-y-4">
-                  <Card className="bg-white/95">
-                    <CardHeader className="pb-3">
-                      <CardTitle>Resumen</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-3 text-sm">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--muted)]">Fecha</span>
-                        <span>{formatDateTime(saleDetail.data.createdAt)}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--muted)]">Nro. ticket</span>
-                        <span>{saleDetail.data.ticketNumber ?? "Sin asignar"}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--muted)]">Comprobante</span>
-                        <span>
-                          {saleDetail.data.invoiceType === "fiscal_ticket"
-                            ? "Ticket fiscal"
-                            : "Consumidor final"}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--muted)]">Pago</span>
-                        <span>{PAYMENT_LABELS[saleDetail.data.paymentMethod]}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--muted)]">Usuario</span>
-                        <span>{saleDetail.data.soldBy?.name || "Sin usuario"}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[var(--muted)]">Estado fiscal</span>
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            variant={BILLING_BADGES[saleDetail.data.billingStatus].variant}
-                            tooltip={BILLING_BADGES[saleDetail.data.billingStatus].tooltip}
-                          >
-                            {BILLING_BADGES[saleDetail.data.billingStatus].label}
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-[var(--border)]">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-[#fbf8f6] hover:bg-[#fbf8f6]">
+                    <TableHead>Fecha</TableHead>
+                    <TableHead>Proveedor</TableHead>
+                    <TableHead>Comprobante</TableHead>
+                    <TableHead>Importe</TableHead>
+                    <TableHead>Orden de pago</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {purchases.data?.items.map((row) => (
+                    <TableRow key={`${row.source}-${row.id}`}>
+                      <TableCell>
+                        {row.source === "dsi"
+                          ? row.date.slice(0, 10).split("-").reverse().join("/")
+                          : new Intl.DateTimeFormat("es-AR", {
+                              timeZone: "America/Argentina/Buenos_Aires",
+                            }).format(new Date(row.date))}
+                      </TableCell>
+                      <TableCell>{row.supplier}</TableCell>
+                      <TableCell>
+                        {row.document ? `${row.document} ${row.number ?? ""}`.trim() : "Compra"}{" "}
+                        {row.cancelled && <Badge variant="outline">Anulado</Badge>}
+                      </TableCell>
+                      <TableCell className="font-semibold tabular-nums">
+                        {formatCurrency(row.total)}
+                      </TableCell>
+                      <TableCell>
+                        {row.cancelled ? "—" : (
+                          <Badge variant="outline">
+                            {row.hasPaymentOrder === true ? "Orden de pago asociada"
+                              : row.hasPaymentOrder === false ? "Falta orden de pago"
+                              : "No se pudo verificar"}
                           </Badge>
-                          {saleDetail.data.billingStatus === "pending" ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={
-                                retryBilling.isPending && retryBilling.variables === saleDetail.data.id
-                              }
-                              onClick={() => {
-                                void handleRetryBilling(saleDetail.data.id);
-                              }}
-                            >
-                              {retryBilling.isPending && retryBilling.variables === saleDetail.data.id
-                                ? "Reintentando..."
-                                : "Reintentar"}
-                            </Button>
-                          ) : null}
-                          {saleDetail.data.billingStatus === "not_applicable" ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={
-                                issueFiscalTicket.isPending &&
-                                issueFiscalTicket.variables === saleDetail.data.id
-                              }
-                              onClick={() => {
-                                void handleIssueFiscalTicket(saleDetail.data.id);
-                              }}
-                            >
-                              {issueFiscalTicket.isPending &&
-                              issueFiscalTicket.variables === saleDetail.data.id
-                                ? "Facturando..."
-                                : "Facturar"}
-                            </Button>
-                          ) : null}
-                        </div>
-                      </div>
-                      {saleDetail.data.fiscalInvoice ? (
-                        <>
-                          <div className="flex items-center justify-between">
-                            <span className="text-[var(--muted)]">Comprobante</span>
-                            <span>{saleDetail.data.fiscalInvoice.voucherNumber}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-[var(--muted)]">CAE</span>
-                            <span>{saleDetail.data.fiscalInvoice.cae}</span>
-                          </div>
-                        </>
-                      ) : null}
-                      {saleDetail.data.billingError ? (
-                        <div className="rounded-[18px] border border-[rgba(255,179,0,0.28)] bg-[rgba(255,179,0,0.12)] p-3 text-xs text-[var(--secondary-strong)]">
-                          {saleDetail.data.billingError}
-                        </div>
-                      ) : null}
-                      {saleDetail.data.discountAmount > 0 ? (
-                        <>
-                          <div className="flex items-center justify-between">
-                            <span className="text-[var(--muted)]">Subtotal</span>
-                            <span>{formatCurrency(saleDetail.data.subtotal)}</span>
-                          </div>
-                          <div className="flex items-center justify-between text-[var(--primary-strong)]">
-                            <span>Descuento ({saleDetail.data.discountPercentage}%)</span>
-                            <span>-{formatCurrency(saleDetail.data.discountAmount)}</span>
-                          </div>
-                        </>
-                      ) : null}
-                      <div className="flex items-center justify-between font-semibold text-[var(--foreground)]">
-                        <span>Total</span>
-                        <span>{formatCurrency(saleDetail.data.total)}</span>
-                      </div>
-                    </CardContent>
-                  </Card>
+                        )}
+                      </TableCell>
+                      <TableCell className="space-x-2 whitespace-nowrap text-right">
+                        <Button size="sm" variant="outline" onClick={() => setSelected(row)}>
+                          <Eye className="h-4 w-4" /> Ver
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {!purchases.data?.items.length && (
+                <p className="py-6 text-center text-sm text-[var(--muted)]">
+                  No hay comprobantes para mostrar.
+                </p>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-3 text-sm">
+            <span>
+              Página {page} · {purchases.data?.total ?? 0} registros
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page === 1}
+              onClick={() => setPage(page - 1)}
+            >
+              Anterior
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!purchases.data || page * 25 >= purchases.data.total}
+              onClick={() => setPage(page + 1)}
+            >
+              Siguiente
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
-                  <Card className="bg-white/95">
-                    <CardHeader className="pb-3">
-                      <CardTitle>Desglose de pago</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-2">
-                      {saleDetail.data.paymentBreakdown.map((entry) => (
-                        <div key={`${entry.method}-${entry.amount}`} className="flex items-center justify-between text-sm">
-                          <span className="text-[var(--muted)]">{PAYMENT_LABELS[entry.method]}</span>
-                          <span>{formatCurrency(entry.amount)}</span>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
+      {creating && (
+        <Modal
+          label="Nueva compra"
+          onClose={() => {
+            if (!create.isPending) closeCreateModal();
+          }}
+        >
+          <ModalPanel className="max-w-5xl">
+            <form onSubmit={submit} className="flex flex-col">
+              <div className="flex items-start justify-between gap-3 border-b px-4 py-4 sm:px-6">
+                <div>
+                  <h2 className="text-xl font-semibold">Nueva compra</h2>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    Buscá el proveedor, escaneá o agregá productos y generá la orden de compra en PDF.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={create.isPending}
+                  onClick={closeCreateModal}
+                  aria-label="Cerrar nueva compra"
+                >
+                  <X className="h-5 w-5" />
+                </Button>
+              </div>
 
-                  <Card className="bg-white/95">
-                    <CardHeader className="pb-3">
-                      <CardTitle>Ticket</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                      <div className="h-72 overflow-hidden rounded-[20px] border border-[var(--border)] bg-[var(--background)]">
-                        {salePreviewSrc ? (
-                          <iframe
-                            ref={salePreviewIframeRef}
-                            title="Vista previa ticket"
-                            src={salePreviewSrc}
-                            className="h-full w-full border-0"
-                          />
+              {(suppliers.isError || productsQuery.isError) && (
+                <div role="alert" className="mx-4 mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800 sm:mx-6">
+                  No se pudieron cargar proveedores o productos. Cerrá e intentá nuevamente.
+                </div>
+              )}
+
+              <div className="border-b px-4 py-4 sm:px-6">
+                <Label htmlFor="invoice-number">Número de factura</Label>
+                <Input id="invoice-number" value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} required maxLength={100} placeholder="Ingresá el número de factura" />
+              </div>
+              <div className="border-b px-4 py-4 sm:px-6">
+                <Label htmlFor="purchase-supplier-search">Proveedor</Label>
+                {selectedSupplier ? (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--primary)]/40 bg-[var(--cream)]/40 px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
+                        <Check className="h-4 w-4 text-[var(--primary-strong)]" />
+                        {selectedSupplier.name}
+                      </p>
+                      <p className="mt-0.5 text-xs text-[var(--muted)]">
+                        {[selectedSupplier.documentNumber, selectedSupplier.phone, selectedSupplier.address]
+                          .filter(Boolean)
+                          .join(" · ") || "Sin datos adicionales"}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setSelectedSupplier(null);
+                        setSupplierQuery("");
+                        setSupplierDropdownOpen(true);
+                      }}
+                    >
+                      Cambiar
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="mt-2">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
+                      <Input
+                        id="purchase-supplier-search"
+                        value={supplierQuery}
+                        onFocus={() => setSupplierDropdownOpen(true)}
+                        onChange={(event) => {
+                          setSupplierQuery(event.target.value);
+                          setSupplierDropdownOpen(true);
+                        }}
+                        placeholder="Escribí para buscar proveedor por nombre, CUIT o teléfono..."
+                        className="pl-11"
+                        autoComplete="off"
+                      />
+                    </div>
+                    {supplierDropdownOpen && (
+                      <div className="mt-2 max-h-52 overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-white shadow-lg">
+                        {suppliers.isLoading ? (
+                          <p className="p-3 text-sm text-[var(--muted)]">Cargando proveedores...</p>
+                        ) : filteredSuppliers.length ? (
+                          filteredSuppliers.map((supplier) => (
+                            <button
+                              key={supplier.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedSupplier(supplier);
+                                setSupplierQuery(supplier.name);
+                                setSupplierDropdownOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-3 border-b px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-[var(--background)]"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-[var(--foreground)]">
+                                  {supplier.name}
+                                </p>
+                                <p className="truncate text-xs text-[var(--muted)]">
+                                  {[supplier.documentNumber, supplier.phone].filter(Boolean).join(" · ") || "Proveedor activo"}
+                                </p>
+                              </div>
+                              <span className="shrink-0 text-xs font-medium text-[var(--primary-strong)]">
+                                Seleccionar
+                              </span>
+                            </button>
+                          ))
                         ) : (
-                          <div className="p-3 text-xs text-[var(--secondary)]">
-                            No se pudo generar la previsualización del ticket.
-                          </div>
+                          <p className="p-3 text-sm text-[var(--muted)]">
+                            No se encontraron proveedores activos con esa búsqueda.
+                          </p>
                         )}
                       </div>
-                      <div className="grid gap-2">
-                        <Button
-                          className="w-full"
-                          onClick={async () => {
-                            if (salePreviewSrc) {
-                              try {
-                                salePreviewIframeRef.current?.contentWindow?.focus();
-                                salePreviewIframeRef.current?.contentWindow?.print();
-                                return;
-                              } catch {
-                                // fallback below
-                              }
-                            }
-                            const printed = await tryPrintSaleReceipt(saleDetail.data);
-                            if (!printed) await downloadSaleReceiptPdf(saleDetail.data);
-                          }}
-                        >
-                          Imprimir ticket
-                        </Button>
-                        <Button
-                          variant="outline"
-                          className="w-full"
-                          onClick={() => {
-                            void downloadSaleReceiptPdf(saleDetail.data);
-                          }}
-                        >
-                          Descargar PDF
-                        </Button>
-                        {arcaInvoiceUrl ? (
-                          <Button
-                            variant="ghost"
-                            className="w-full"
-                            onClick={() => window.open(arcaInvoiceUrl, "_blank", "noopener,noreferrer")}
-                          >
-                            Abrir PDF ARCA
-                          </Button>
-                        ) : null}
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid min-w-0 gap-5 p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] sm:px-6">
+                <section className="min-w-0 space-y-3">
+                  <Label htmlFor="purchase-product-search">Buscar producto</Label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
+                    <Input
+                      ref={productSearchInputRef}
+                      id="purchase-product-search"
+                      value={productSearch}
+                      onChange={(event) => setProductSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          const trimmed = productSearch.trim();
+                          if (!trimmed) return;
+                          const exactBarcode = (productsQuery.data ?? []).find((product) =>
+                            matchesBarcode(product, trimmed),
+                          );
+                          if (exactBarcode) {
+                            addProductToCart(exactBarcode);
+                            setProductSearch("");
+                            toast.success(`Agregado: ${exactBarcode.name}`);
+                          } else if (visibleProducts.length === 1) {
+                            addProductToCart(visibleProducts[0]);
+                            setProductSearch("");
+                            toast.success(`Agregado: ${visibleProducts[0].name}`);
+                          } else {
+                            void handleBarcodeInput(trimmed, "manual");
+                          }
+                        }
+                      }}
+                      placeholder="Nombre o código de barras (Enter para agregar)"
+                      className="pl-11"
+                      autoComplete="off"
+                    />
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-white md:max-h-[26rem]">
+                    {productsQuery.isLoading ? (
+                      <div className="space-y-2 p-3">
+                        <Skeleton className="h-14" />
+                        <Skeleton className="h-14" />
+                        <Skeleton className="h-14" />
                       </div>
-                    </CardContent>
-                  </Card>
+                    ) : visibleProducts.length ? (
+                      visibleProducts.map((product) => {
+                        const inCart = cart.find((item) => item.product.id === product.id)?.quantity ?? 0;
+                        return (
+                          <div
+                            key={product.id}
+                            className="flex items-center justify-between gap-3 border-b p-3 last:border-b-0"
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div
+                                aria-hidden="true"
+                                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--background)] text-xs font-bold text-[var(--primary-strong)]"
+                              >
+                                {getInitials(product.name) || <Package className="h-4 w-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="break-words text-sm font-semibold text-[var(--foreground)]">
+                                  {product.name}
+                                </p>
+                                <p className="mt-0.5 text-xs text-[var(--muted)]">
+                                  {product.barcode ? `${product.barcode} · ` : ""}
+                                  Costo {formatCurrency(product.cost)} · Venta {formatCurrency(product.price)}
+                                  {inCart > 0 ? ` · ${inCart} en compra` : ""}
+                                </p>
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="shrink-0"
+                              onClick={() => addProductToCart(product)}
+                              aria-label={`Agregar ${product.name}`}
+                            >
+                              <Plus className="h-4 w-4" /> Agregar
+                            </Button>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <p className="p-6 text-center text-sm text-[var(--muted)]">
+                        No se encontraron productos para esa búsqueda.
+                      </p>
+                    )}
+                  </div>
+                </section>
+
+                <section className="min-w-0 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-semibold">
+                      Productos de la compra · {cartUnits} {cartUnits === 1 ? "unidad" : "unidades"}
+                    </h3>
+                    {cart.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setCart([])}
+                      >
+                        Vaciar
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="max-h-96 space-y-3 overflow-y-auto overscroll-contain pr-1 md:max-h-[26rem]">
+                    {cart.length ? (
+                      cart.map((item) => {
+                        const unitCost = Number(item.cost);
+                        const unitPrice = Number(item.price);
+                        const priceChanged =
+                          item.price.trim() !== "" &&
+                          Number.isFinite(unitPrice) &&
+                          unitPrice !== item.product.price;
+                        const lineTotal =
+                          item.quantity * (Number.isFinite(unitCost) ? unitCost : 0);
+
+                        return (
+                          <div
+                            key={item.product.id}
+                            className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-3"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <div
+                                  aria-hidden="true"
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-white text-xs font-bold text-[var(--primary-strong)]"
+                                >
+                                  {getInitials(item.product.name) || <Package className="h-4 w-4" />}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="break-words text-sm font-semibold text-[var(--foreground)]">
+                                    {item.product.name}
+                                  </p>
+                                  <p className="text-xs text-[var(--muted)]">
+                                    {item.product.barcode || "Sin código"} · Stock actual: {item.product.stock}
+                                  </p>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                aria-label={`Quitar ${item.product.name}`}
+                                onClick={() => removeCartItem(item.product.id)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+
+                            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                              <div className="space-y-1">
+                                <Label htmlFor={`qty-${item.product.id}`} className="text-xs">
+                                  Cantidad
+                                </Label>
+                                <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white p-1">
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 rounded-lg"
+                                    aria-label={`Restar ${item.product.name}`}
+                                    disabled={item.quantity <= 1}
+                                    onClick={() =>
+                                      updateCartItem(item.product.id, {
+                                        quantity: Math.max(1, item.quantity - 1),
+                                      })
+                                    }
+                                  >
+                                    <Minus className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <input
+                                    id={`qty-${item.product.id}`}
+                                    type="number"
+                                    min={1}
+                                    step={1}
+                                    value={item.quantity}
+                                    onChange={(event) => {
+                                      const parsed = Number(event.target.value);
+                                      if (Number.isSafeInteger(parsed) && parsed > 0) {
+                                        updateCartItem(item.product.id, { quantity: parsed });
+                                      }
+                                    }}
+                                    className="w-full min-w-0 bg-transparent text-center text-sm font-semibold focus:outline-none"
+                                  />
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 rounded-lg"
+                                    aria-label={`Sumar ${item.product.name}`}
+                                    onClick={() =>
+                                      updateCartItem(item.product.id, {
+                                        quantity: item.quantity + 1,
+                                      })
+                                    }
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label htmlFor={`cost-${item.product.id}`} className="text-xs">
+                                  Costo unitario
+                                </Label>
+                                <Input
+                                  id={`cost-${item.product.id}`}
+                                  type="number"
+                                  min={0}
+                                  step={0.01}
+                                  required
+                                  value={item.cost}
+                                  onChange={(event) =>
+                                    updateCartItem(item.product.id, { cost: event.target.value })
+                                  }
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label htmlFor={`price-${item.product.id}`} className="text-xs">
+                                  Precio venta
+                                </Label>
+                                <Input
+                                  id={`price-${item.product.id}`}
+                                  type="number"
+                                  min={0}
+                                  step={0.01}
+                                  required
+                                  value={item.price}
+                                  onChange={(event) =>
+                                    updateCartItem(item.product.id, { price: event.target.value })
+                                  }
+                                />
+                              </div>
+                            </div>
+
+                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              {priceChanged ? (
+                                <span className="font-medium text-amber-700">
+                                  Se actualizará el precio de venta (antes {formatCurrency(item.product.price)})
+                                </span>
+                              ) : (
+                                <span className="text-[var(--muted)]">
+                                  Precio catálogo sin cambios
+                                </span>
+                              )}
+                              <span className="text-sm font-semibold tabular-nums text-[var(--foreground)]">
+                                Subtotal: {formatCurrency(lineTotal)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-white/60 p-8 text-center text-sm text-[var(--muted)]">
+                        Escaneá un código de barras o agregá productos desde la lista.
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    <Label htmlFor="purchase-notes" className="text-xs">
+                      Comentarios o instrucciones especiales (opcional)
+                    </Label>
+                    <Textarea
+                      id="purchase-notes"
+                      value={notes}
+                      onChange={(event) => setNotes(event.target.value)}
+                      placeholder="Ej: Entregar por depósito, horario de recepción, condiciones..."
+                      className="min-h-16"
+                      maxLength={2000}
+                    />
+                  </div>
+                </section>
+              </div>
+
+              <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t bg-white px-4 py-3 sm:px-6">
+                <div aria-live="polite">
+                  <p className="text-xs text-[var(--muted)]">
+                    {cartUnits} {cartUnits === 1 ? "unidad" : "unidades"} · No modifica el stock
+                  </p>
+                  <p className="text-xl font-semibold tabular-nums">
+                    Total: {formatCurrency(cartTotal)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={create.isPending}
+                    onClick={closeCreateModal}
+                  >
+                    Cancelar
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={
+                      create.isPending ||
+                      suppliers.isLoading ||
+                      productsQuery.isLoading ||
+                      suppliers.isError ||
+                      productsQuery.isError
+                    }
+                  >
+                    {create.isPending ? "Registrando..." : "Registrar compra"}
+                  </Button>
                 </div>
               </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+            </form>
+          </ModalPanel>
+        </Modal>
+      )}
+
+      {selected && <PurchaseDetailModal selected={selected} onClose={() => setSelected(null)} />}
     </AppShell>
   );
 }

@@ -437,7 +437,7 @@ export function NotificationsMenu() {
   };
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="lg:relative">
       <Button
         variant="outline"
         size="icon"
@@ -455,8 +455,8 @@ export function NotificationsMenu() {
       </Button>
 
       {open ? (
-        <div className="absolute right-0 top-[calc(100%+0.9rem)] z-50 w-[min(92vw,440px)] overflow-hidden rounded-[30px] border border-[var(--border)] bg-[rgba(248,251,248,0.98)] shadow-[0_30px_80px_-42px_rgba(28,39,39,0.45)] backdrop-blur-xl">
-          <div className="border-b border-[var(--border)] bg-white/72 px-5 py-4">
+        <div className="absolute inset-x-2 top-full z-50 mt-2 flex max-h-[min(34rem,55dvh)] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-white shadow-[var(--shadow-lg)] lg:left-auto lg:right-0 lg:w-[440px]">
+          <div className="shrink-0 border-b border-[var(--border)] bg-white p-3 sm:px-5 sm:py-4">
             <div className="flex items-center gap-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--eucalyptus-soft)] text-[var(--primary-strong)]">
                 <ShieldAlert className="h-5 w-5" />
@@ -473,7 +473,7 @@ export function NotificationsMenu() {
             </div>
           </div>
 
-          <div className="max-h-[72vh] space-y-5 overflow-y-auto p-5">
+          <div className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-3 sm:p-5">
             {isError ? (
               <div className="rounded-[24px] border border-[rgba(212,61,51,0.18)] bg-[rgba(212,61,51,0.08)] px-4 py-3 text-sm text-[var(--danger)]">
                 No se pudieron cargar las notificaciones del negocio.

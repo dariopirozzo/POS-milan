@@ -26,7 +26,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#513d30",
+  themeColor: "#3b2a21",
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({
@@ -36,7 +37,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="es-AR">
-      <body className="antialiased">
+      {/* Browser extensions can add attributes to the body before hydration. */}
+      <body className="antialiased" suppressHydrationWarning>
         <AppProviders>{children}</AppProviders>
       </body>
     </html>

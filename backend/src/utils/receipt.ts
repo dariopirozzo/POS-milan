@@ -1,3 +1,4 @@
+import type { VatTreatment } from '../models/Product';
 import { type FiscalInvoice, type InvoiceType, type PaymentAllocation, type PaymentMethod, roundAmount } from './sales';
 
 export type TicketLineItem = {
@@ -7,6 +8,7 @@ export type TicketLineItem = {
   unitPrice: number;
   lineTotal: number;
   barcode?: string | null;
+  vatTreatment?: VatTreatment | null;
 };
 
 export type SaleTicketCustomer = {
@@ -88,11 +90,13 @@ function formatDateTime(value: string) {
   }).format(new Date(value));
 }
 
-function formatTicketDate(value: string) {
+function formatTicketDate(value: string, fiscalDate?: string) {
+  if (fiscalDate) return fiscalDate.split('-').reverse().join('/');
   return new Intl.DateTimeFormat('es-AR', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
+    timeZone: 'America/Argentina/Buenos_Aires',
   }).format(new Date(value));
 }
 
@@ -102,6 +106,7 @@ function formatTicketTime(value: string) {
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
+    timeZone: "America/Argentina/Buenos_Aires",
   }).format(new Date(value));
 }
 
@@ -125,6 +130,14 @@ function paymentLabel(method: PaymentMethod | PaymentAllocation['method']) {
 function invoiceLabel(payload: Pick<SaleTicketPayload, 'invoiceType' | 'fiscalInvoice'>) {
   if (payload.fiscalInvoice?.voucherType === 1) {
     return 'FACTURA A';
+  }
+
+  if (payload.fiscalInvoice?.voucherType === 6) {
+    return 'FACTURA B';
+  }
+
+  if (payload.fiscalInvoice?.voucherType === 51) {
+    return payload.fiscalInvoice?.issuerName ? 'FACTURA A' : 'FACTURA M';
   }
 
   if (payload.fiscalInvoice?.voucherType === 11) {
@@ -232,7 +245,9 @@ export function buildSaleTicketHtmlWithOptions(
     qrUrl?: string | null;
   },
 ) {
-  const vatAmount = calculateVatAmount(payload.total, payload.taxRate);
+  const vatAmount = payload.fiscalInvoice?.vatAmount ?? calculateVatAmount(payload.total, payload.taxRate);
+  const vatLabel = payload.fiscalInvoice?.voucherType === 6 ? 'IVA CONTENIDO'
+    : payload.fiscalInvoice?.vatAmount !== undefined ? 'IVA' : `IVA ${formatTaxRateLabel(payload.taxRate)}%`;
   const showDiscount = payload.discountAmount > 0;
   const itemRows = buildTicketItemRows(payload);
   const paymentRows = buildPaymentRows(payload);
@@ -247,7 +262,7 @@ export function buildSaleTicketHtmlWithOptions(
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Ticket ${escapeHtml(formatTicketNumber(payload.ticketNumber))}</title>
+    <title>Ticket ${escapeHtml(formatTicketNumber(payload.fiscalInvoice?.voucherNumber ?? payload.ticketNumber))}</title>
     <style>
       :root { color-scheme: light; }
       * { box-sizing: border-box; }
@@ -350,6 +365,7 @@ export function buildSaleTicketHtmlWithOptions(
   <body>
     <main class="ticket">
       <div class="store-name">${escapeHtml(payload.businessName.toUpperCase())}</div>
+      ${payload.fiscalInvoice?.issuerName ? `<div class="line">${escapeHtml(payload.fiscalInvoice.issuerName)}</div>` : ''}
       ${payload.businessAddress ? `<div class="line">${escapeHtml(payload.businessAddress.toUpperCase())}</div>` : ''}
       ${payload.businessCuil ? `<div class="line">CUIT NRO.: ${escapeHtml(payload.businessCuil)}</div>` : ''}
       ${showConsumerLabel ? '<div class="line">A CONSUMIDOR FINAL</div>' : ''}
@@ -358,8 +374,9 @@ export function buildSaleTicketHtmlWithOptions(
       <div class="separator"></div>
 
       <div class="line">COD. ${escapeHtml(formatTicketCode(payload))} - ${escapeHtml(invoiceLabel(payload))}</div>
-      <div class="line">P.V. NRO. ${escapeHtml(formatPointOfSale(payload))} - NRO. T. ${escapeHtml(formatTicketNumber(payload.ticketNumber))}</div>
-      <div class="line">FECHA ${escapeHtml(formatTicketDate(payload.createdAt))}    HORA ${escapeHtml(formatTicketTime(payload.createdAt))}</div>
+      ${payload.fiscalInvoice?.legend ? `<div class="line">${escapeHtml(payload.fiscalInvoice.legend)}</div>` : ''}
+      <div class="line">P.V. NRO. ${escapeHtml(formatPointOfSale(payload))} - NRO. T. ${escapeHtml(formatTicketNumber(payload.fiscalInvoice?.voucherNumber ?? payload.ticketNumber))}</div>
+      <div class="line">FECHA ${escapeHtml(formatTicketDate(payload.createdAt, payload.fiscalInvoice?.fiscalDate))}    HORA ${escapeHtml(formatTicketTime(payload.createdAt))}</div>
 
       <div class="separator"></div>
 
@@ -407,7 +424,7 @@ export function buildSaleTicketHtmlWithOptions(
 
       <div class="center footer-legend">REGIMEN DE TRANSPARENCIA FISCAL AL</div>
       <div class="center footer-legend">CONSUMIDOR (LEY 27.743)</div>
-      <div class="center">IVA ${escapeHtml(formatTaxRateLabel(payload.taxRate))}%: ${escapeHtml(formatTicketAmount(vatAmount))}</div>
+      <div class="center">${escapeHtml(vatLabel)}: ${escapeHtml(formatTicketAmount(vatAmount))}</div>
 
       ${
         options?.qrDataUrl

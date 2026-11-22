@@ -118,24 +118,20 @@ export default function LoginPage() {
 
   return (
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden p-4 sm:p-6 lg:p-10">
-      <div className="pointer-events-none absolute -left-32 -top-32 h-96 w-96 rounded-full bg-[var(--roasted-peach)]/35 blur-3xl" />
-      <div className="pointer-events-none absolute -bottom-40 -right-20 h-[30rem] w-[30rem] rounded-full bg-[var(--eucalyptus)]/40 blur-3xl" />
-      <Card className="relative w-full max-w-[510px] overflow-hidden border-white/15 bg-[image:var(--milan-header)] text-white shadow-[var(--shadow-lg)] ring-1 ring-white/15">
-        <div className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full border-[48px] border-white/10" />
-        <div className="pointer-events-none absolute -bottom-36 -left-28 h-72 w-72 rounded-full bg-white/5" />
+      <Card className="w-full max-w-[510px] overflow-hidden border-t-4 border-t-[var(--primary-strong)] shadow-[var(--shadow-lg)]">
         <div className="relative px-2 py-6 sm:px-8 sm:py-9">
           <CardHeader className="items-center px-4 pb-6 text-center sm:px-6">
             <div className="mb-3 flex w-full max-w-[205px] justify-center rounded-2xl bg-[var(--cream)] px-5 py-3 shadow-sm">
               <MilanWordmark className="h-auto w-full" />
             </div>
-            <CardDescription className="text-white/70">
+            <CardDescription>
               {isCheckingSetup
                 ? "Verificando estado"
                 : requiresSetup
                   ? "Configuración inicial"
                   : "Acceso"}
             </CardDescription>
-            <CardTitle className="text-3xl text-white">
+            <CardTitle className="text-3xl text-[var(--foreground)]">
               {requiresSetup ? "Creá la cuenta administradora" : "Ingresá a Milan"}
             </CardTitle>
           </CardHeader>
@@ -143,14 +139,14 @@ export default function LoginPage() {
             <form className="space-y-4" onSubmit={handleSubmit}>
               {requiresSetup ? (
                 <div className="space-y-2">
-                  <Label htmlFor="name" className="text-white/90">
+                  <Label htmlFor="name">
                     Nombre
                   </Label>
                   <div className="relative">
                     <UserRound className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
                     <Input
                       id="name"
-                      className="border-white/20 bg-white/95 pl-11"
+                      className="pl-11"
                       autoComplete="name"
                       placeholder="Tu nombre"
                       value={name}
@@ -161,7 +157,7 @@ export default function LoginPage() {
               ) : null}
 
               <div className="space-y-2">
-                <Label htmlFor="email" className="text-white/90">
+                <Label htmlFor="email">
                   Correo electrónico
                 </Label>
                 <div className="relative">
@@ -169,7 +165,7 @@ export default function LoginPage() {
                   <Input
                     id="email"
                     type="email"
-                    className="border-white/20 bg-white/95 pl-11"
+                    className="pl-11"
                     autoComplete="email"
                     placeholder="vos@negocio.com"
                     value={email}
@@ -179,7 +175,7 @@ export default function LoginPage() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="password" className="text-white/90">
+                <Label htmlFor="password">
                   Contraseña
                 </Label>
                 <div className="relative">
@@ -187,7 +183,7 @@ export default function LoginPage() {
                   <Input
                     id="password"
                     type="password"
-                    className="border-white/20 bg-white/95 pl-11"
+                    className="pl-11"
                     autoComplete={requiresSetup ? "new-password" : "current-password"}
                     placeholder="••••••••"
                     value={password}
@@ -198,7 +194,7 @@ export default function LoginPage() {
 
               <Button
                 type="submit"
-                className="w-full bg-[var(--cream)] text-[var(--primary-strong)] shadow-[var(--shadow-sm)] hover:bg-[var(--whole-wheat)]"
+                className="w-full"
                 disabled={isSubmitting || isCheckingSetup}
               >
                 {isSubmitting || isCheckingSetup ? <Spinner size="sm" /> : null}

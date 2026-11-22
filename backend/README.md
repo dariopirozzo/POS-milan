@@ -31,7 +31,6 @@ Required vars:
 - `JWT_EXPIRES_IN`
 - `CORS_ORIGIN` (comma-separated allowed origins)
 - `DEVELOPER_MESSAGES_API_KEY` (required only if you want to publish developer messages)
-- `AFIPSDK_ACCESS_TOKEN` (required to emitir tickets fiscales con Afip SDK)
 
 Recommended local values:
 
@@ -40,60 +39,46 @@ PORT=4000
 CORS_ORIGIN=http://localhost:3002
 ```
 
-## AFIP SDK / ARCA
+## Facturación directa con ARCA
 
-La facturacion fiscal ya esta integrada en ventas y ahora tambien tiene un endpoint de validacion para emitir un comprobante de prueba desde configuracion.
+El backend usa `@arcasdk/core` para conectarse a WSAA y WSFEv1. Los tickets
+temporales de WSAA se cifran en la base del backend con `CONFIG_ENCRYPTION_KEY`
+(o `JWT_SECRET` como alternativa). Conservá la misma clave entre réplicas y deploys.
 
-Datos oficiales usados para homologacion:
+1. Generá un CSR para el ambiente correspondiente con
+   `npm run arca:create-csr -- homologation <CUIT-sin-guiones> "<razón social>"`.
+   Se guarda en `.secrets/arca/homologation/request.csr`. Para producción,
+   reemplazá `homologation` por `production` para generar un par separado.
+2. El titular o representante obtiene el certificado y autoriza `wsfe`.
+   En homologación usa WSASS. En producción usa **Administrador de Certificados
+   Digitales** y **Administrador de Relaciones de Clave Fiscal**. Compartí el CSR
+   y recibí el certificado emitido. La clave privada queda en el backend.
+   [Certificados y autorización en ARCA](https://www.arca.gob.ar/ws/documentacion/wsaa.asp)
+3. Configurá `ARCA_ENVIRONMENT`, `ARCA_CUIT`, `ARCA_ISSUER_NAME`, `ARCA_ISSUER_VAT`
+   (`ri` o `monotributo`), el punto web services en `ARCA_POS_NUMBER` y los PEM.
+   En local podés usar `ARCA_CERT_PATH` y `ARCA_KEY_PATH`. En Railway configurá
+   `ARCA_CERT` y `ARCA_KEY` como secretos por ambiente. El script de deploy omite
+   las variables fiscales al sincronizar el archivo local.
+4. En **Ajustes → Datos fiscales e integración ARCA**, verificá la conexión y el
+   punto. Un administrador puede emitir un comprobante de $100 en homologación.
+   Para una venta fiscal en producción, primero confirmá el CUIT en Ajustes, la
+   modalidad de factura A habilitada (por ejemplo, `ARCA_INVOICE_A_TYPE=1` para A
+   ordinaria), los datos del ticket y el corte con el sistema anterior. Después
+   habilitá la emisión con `ARCA_ALLOW_PRODUCTION_EMISSION=true`. Conciliá cualquier
+   venta pendiente del sistema anterior antes de reenviarla.
 
-- CUIT de desarrollo por defecto: `20-40937847-2` (`20409378472`)
-- Factura C: `CbteTipo=11`
-- Punto de venta por defecto: `PtoVta=1`
-- Consumidor final: `DocTipo=99`, `DocNro=0`
+La tasa general del negocio se aplica a los artículos sin un tratamiento
+específico. El catálogo permite distinguir una alícuota de 0%, exento y no
+gravado. Revisá estas categorías con el contador antes de activarlo en producción.
 
-Configuracion recomendada:
+Para correr la prueba de emisión y conciliación con respuestas simuladas,
+ejecutá `npm run test:arca` con MongoDB local activo. La prueba crea una base
+temporal y elimina esa base al finalizar.
 
-```bash
-AFIPSDK_ACCESS_TOKEN=<token de https://app.afipsdk.com/>
-AFIPSDK_CUIT=20409378472
-AFIPSDK_CERT_PATH=/absolute/path/to/cert.pem
-AFIPSDK_KEY_PATH=/absolute/path/to/key.pem
-AFIPSDK_POS_NUMBER=1
-AFIPSDK_VOUCHER_TYPE=11
-AFIPSDK_PRODUCTION=false
-```
-
-También podés configurar `AFIPSDK_CERT` y `AFIPSDK_KEY` directamente con el contenido PEM. Si los guardás en variables de entorno, los saltos de línea pueden ir como `\n`.
-
-Para generar y guardar el certificado de homologación desde Afip SDK:
-
-```bash
-npm run afip:create-cert
-```
-
-Para producción, usar:
-
-```bash
-npm run afip:create-cert -- --production
-```
-
-El script guarda los PEM en `.secrets/afipsdk` y actualiza `.env` con `AFIPSDK_CERT_PATH` y `AFIPSDK_KEY_PATH`.
-
-Después de crear el certificado, autorizar Factura Electrónica (`wsfe`) para ese certificado:
-
-```bash
-npm run afip:authorize-ws
-```
-
-Flujo:
-
-- `POST /sales` con `invoiceType=fiscal_ticket` emite el comprobante real de la venta.
-- `POST /settings/business/arca/test-ticket` emite un ticket de prueba autenticado sin crear ventas ni movimientos de stock.
-
-Referencia oficial:
-
-- [Factura C](https://docs.afipsdk.com/siguientes-pasos/web-services/factura-electronica/factura-c)
-- [Ir a producción](https://docs.afipsdk.com/siguientes-pasos/ir-a-produccion)
+Los reintentos consultan el número guardado. Una respuesta ambigua conserva el
+intento pendiente y bloquea otros envíos en esa serie. Para reimprimir, usá el
+comprobante guardado en la venta. Las consultas, los reintentos y los índices de
+numeración requieren el mismo MongoDB para todas las réplicas de un ambiente.
 
 ## Deploy to Railway
 

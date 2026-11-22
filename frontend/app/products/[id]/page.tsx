@@ -30,6 +30,7 @@ export default function EditProductPage() {
             category: product.category ?? "general",
             supplier: product.supplier ?? "",
             minimumStock: product.minimumStock,
+            vatTreatment: product.vatTreatment,
           }
         : null,
     [product],

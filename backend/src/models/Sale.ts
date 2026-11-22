@@ -43,9 +43,19 @@ export interface ISale extends Document {
   invoiceType: InvoiceType;
   paymentMethod: PaymentMethod;
   paymentBreakdown: ISalePaymentAllocation[];
+  initialPayment?: number;
+  accountReceipts?: Array<{
+    reference: string;
+    method: SinglePaymentMethod;
+    amount: number;
+    sessionId: Types.ObjectId;
+    userId: Types.ObjectId;
+    createdAt: Date;
+  }>;
   clientReference?: string;
   cashRegisterSessionId?: Types.ObjectId;
   billingStatus: BillingStatus;
+  fiscalEmissionStartedAt?: Date;
   billingError?: string;
   fiscalInvoice?: FiscalInvoice | null;
   ticketStatus: TicketStatus;
@@ -114,6 +124,18 @@ const saleSchema = new Schema<ISale>(
       required: true,
       default: [],
     },
+    initialPayment: { type: Number, min: 0 },
+    accountReceipts: {
+      type: [new Schema({
+        reference: { type: String, required: true },
+        method: { type: String, enum: [...SINGLE_PAYMENT_METHODS], required: true },
+        amount: { type: Number, required: true, min: 0.01 },
+        sessionId: { type: Schema.Types.ObjectId, required: true },
+        userId: { type: Schema.Types.ObjectId, required: true },
+        createdAt: { type: Date, required: true },
+      }, { _id: false })],
+      default: undefined,
+    },
     clientReference: { type: String, trim: true },
     cashRegisterSessionId: { type: Schema.Types.ObjectId, ref: 'CashRegisterSession', index: true },
     billingStatus: {
@@ -123,6 +145,7 @@ const saleSchema = new Schema<ISale>(
       default: 'not_applicable',
     },
     billingError: { type: String },
+    fiscalEmissionStartedAt: Date,
     fiscalInvoice: { type: Schema.Types.Mixed },
     ticketStatus: {
       type: String,

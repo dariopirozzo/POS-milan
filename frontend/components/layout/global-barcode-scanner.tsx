@@ -15,6 +15,7 @@ export function GlobalBarcodeScanner() {
   const pathname = usePathname();
   const router = useRouter();
   const queuePendingBarcodeScan = useStore((state) => state.queuePendingBarcodeScan);
+  const suppressGlobalScanner = useStore((state) => state.suppressGlobalScanner);
 
   const handleGlobalScan = useCallback(
     (rawCode: string) => {
@@ -35,7 +36,7 @@ export function GlobalBarcodeScanner() {
   );
 
   useUsbBarcodeScanner({
-    enabled: pathname !== "/login" && pathname !== "/products",
+    enabled: pathname !== "/login" && pathname !== "/products" && !suppressGlobalScanner,
     onScan: handleGlobalScan,
   });
 

@@ -1,11 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Eye, EyeOff, ShieldCheck, UserRound } from "lucide-react";
+import { Building2, ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -15,26 +14,12 @@ import { Spinner } from "@/components/ui/spinner";
 import {
   useChangePassword,
   useCreateAfipTestTicket,
+  useDiagnoseArca,
   useSettings,
   useUpdateBusinessSettings,
   useUpdateProfile,
 } from "@/lib/hooks/use-settings";
-import type { AfipTestTicketResponse, SettingsResponse } from "@/lib/api";
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat("es-AR", {
-    style: "currency",
-    currency: "ARS",
-    minimumFractionDigits: 2,
-  }).format(value);
-}
-
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat("es-AR", {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
+import type { SettingsResponse } from "@/lib/api";
 
 function ProfileCard({ data }: { data: SettingsResponse }) {
   const updateProfile = useUpdateProfile();
@@ -152,11 +137,11 @@ function PasswordCard() {
 function BusinessSettingsCard({ data }: { data: SettingsResponse }) {
   const updateBusiness = useUpdateBusinessSettings();
   const createAfipTest = useCreateAfipTestTicket();
+  const diagnostic = useDiagnoseArca();
+  const [testReference, setTestReference] = useState<string | null>(null);
+  const isHomologation = data.business.arcaEnvironment === "homologation";
   const [taxRate, setTaxRate] = useState(String(data.business.taxRate));
   const [arcaCuil, setArcaCuil] = useState(data.business.arcaCuil);
-  const [arcaToken, setArcaToken] = useState(data.business.arcaToken);
-  const [showArcaToken, setShowArcaToken] = useState(false);
-  const [lastAfipTest, setLastAfipTest] = useState<AfipTestTicketResponse | null>(null);
 
   return (
     <Card className="border-[#d6ebe3] bg-[linear-gradient(145deg,#ffffff,#f4fbf8)] lg:col-span-2">
@@ -175,8 +160,7 @@ function BusinessSettingsCard({ data }: { data: SettingsResponse }) {
             try {
               await updateBusiness.mutateAsync({
                 taxRate: Number(taxRate || 0),
-                arcaCuil,
-                arcaToken: arcaToken.trim() || undefined,
+                arcaCuil: arcaCuil.trim() || undefined,
               });
               toast.success("Configuración del negocio actualizada");
             } catch (error) {
@@ -204,145 +188,67 @@ function BusinessSettingsCard({ data }: { data: SettingsResponse }) {
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="arca-cuil">ARCA CUIL</Label>
+            <Label htmlFor="arca-cuil">CUIT emisor</Label>
             <Input
               id="arca-cuil"
               value={arcaCuil}
               onChange={(event) => setArcaCuil(event.target.value)}
             />
           </div>
-          <div className="space-y-2 md:col-span-2">
-            <div className="flex items-center justify-between gap-3">
-              <Label htmlFor="arca-token">Token de Afip SDK</Label>
-              {data.business.hasArcaToken ? (
-                <Badge variant="success" tooltip="La credencial de ARCA está configurada y almacenada de forma segura.">Guardado</Badge>
-              ) : (
-                <Badge variant="outline" tooltip="Todavía no se guardó una credencial de ARCA para emitir comprobantes fiscales.">Sin configurar</Badge>
-              )}
-            </div>
-            <div className="relative">
-              <Input
-                id="arca-token"
-                type={showArcaToken ? "text" : "password"}
-                className="pr-12"
-                placeholder="Ingresá el access token de Afip SDK para facturación ARCA"
-                value={arcaToken}
-                onChange={(event) => setArcaToken(event.target.value)}
-              />
-              <button
-                type="button"
-                aria-label={showArcaToken ? "Ocultar token" : "Mostrar token"}
-                className="absolute right-3 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--background)] hover:text-[var(--foreground)]"
-                onClick={() => setShowArcaToken((current) => !current)}
-              >
-                {showArcaToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-            <p className="text-xs text-[var(--muted)]">
-              Se usa para emitir tickets fiscales desde ARCA. El token se guarda cifrado y podés mostrarlo u ocultarlo desde este campo.
+          <div className="space-y-3 rounded-[24px] border border-[var(--border)] bg-white/65 p-4 md:col-span-2">
+            <p className="text-sm font-medium">
+              Conexión directa con ARCA · {isHomologation ? "Homologación" : "Producción"}
             </p>
-          </div>
-          <div className="md:col-span-2 rounded-[24px] border border-[var(--border)] bg-white/65 p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-[var(--foreground)]">Validación AFIP SDK</p>
-                <p className="text-xs text-[var(--muted)]">
-                  Datos oficiales de homologación usados por la prueba: Factura C (`11`), punto de venta
-                  `1`, consumidor final (`99` / `0`) y total de {formatCurrency(100)}.
-                </p>
-              </div>
-              <div className="flex flex-wrap justify-end gap-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={createAfipTest.isPending}
-                  onClick={async () => {
-                    try {
-                      const result = await createAfipTest.mutateAsync();
-                      setLastAfipTest(result);
-
-                      if (result.fiscalInvoice.pdfUrl) {
-                        window.open(result.fiscalInvoice.pdfUrl, "_blank", "noopener,noreferrer");
-                      }
-
-                      toast.success(
-                        result.environment === "testing"
-                          ? "Ticket de prueba emitido en homologación"
-                          : "Comprobante emitido en producción",
-                      );
-                    } catch (error) {
-                      const message =
-                        error instanceof Error ? error.message : "No se pudo emitir el ticket de prueba";
-                      toast.error(message);
-                    }
-                  }}
-                >
+            <div className="flex flex-wrap gap-3">
+              <Button type="button" variant="outline" disabled={diagnostic.isPending} onClick={async () => {
+                try {
+                  await diagnostic.mutateAsync();
+                  toast.success("ARCA confirmó la conexión autenticada");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Falló el diagnóstico de ARCA");
+                }
+              }}>
+                {diagnostic.isPending ? <Spinner size="sm" /> : null}
+                Verificar conexión
+              </Button>
+              {isHomologation && data.profile.role === "admin" ? (
+                <Button type="button" variant="outline" disabled={createAfipTest.isPending} onClick={async () => {
+                  const storageKey = `arca-test-reference:${data.business.id}`;
+                  const reference = testReference ?? sessionStorage.getItem(storageKey) ?? crypto.randomUUID();
+                  setTestReference(reference);
+                  sessionStorage.setItem(storageKey, reference);
+                  try {
+                    await createAfipTest.mutateAsync(reference);
+                    sessionStorage.removeItem(storageKey);
+                    setTestReference(null);
+                    toast.success("Comprobante emitido en homologación");
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : "Falló la emisión en homologación");
+                  }
+                }}>
                   {createAfipTest.isPending ? <Spinner size="sm" /> : null}
-                  {createAfipTest.isPending ? "Emitiendo..." : "Emitir ticket de prueba"}
+                  Emitir prueba de $100
                 </Button>
-                <Button type="submit" disabled={updateBusiness.isPending}>
-                  {updateBusiness.isPending ? <Spinner size="sm" /> : null}
-                  {updateBusiness.isPending ? "Guardando..." : "Guardar datos fiscales"}
-                </Button>
-              </div>
+              ) : null}
+              <Button type="submit" disabled={updateBusiness.isPending}>
+                {updateBusiness.isPending ? <Spinner size="sm" /> : null}
+                Guardar datos fiscales
+              </Button>
             </div>
-
-            {lastAfipTest ? (
-              <div className="mt-4 rounded-[20px] border border-[var(--border)] bg-[var(--card)] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <p className="text-sm font-medium text-[var(--foreground)]">Último ticket emitido</p>
-                    <p className="text-xs text-[var(--muted)]">
-                      {formatDateTime(lastAfipTest.issuedAt)} · comprobante{" "}
-                      {lastAfipTest.fiscalInvoice.pointOfSale}-{String(lastAfipTest.fiscalInvoice.voucherNumber).padStart(8, "0")}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge
-                      variant={lastAfipTest.environment === "testing" ? "warning" : "success"}
-                      tooltip={
-                        lastAfipTest.environment === "testing"
-                          ? "El comprobante se emitió en el ambiente de homologación y no tiene validez fiscal."
-                          : "El comprobante se emitió en el ambiente productivo con validez fiscal."
-                      }
-                    >
-                      {lastAfipTest.environment === "testing" ? "Homologación" : "Producción"}
-                    </Badge>
-                    {lastAfipTest.fiscalInvoice.pdfUrl ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          window.open(lastAfipTest.fiscalInvoice.pdfUrl ?? "", "_blank", "noopener,noreferrer");
-                        }}
-                      >
-                        Abrir PDF
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="mt-3 grid gap-3 text-sm text-[var(--foreground)] md:grid-cols-2">
-                  <div className="rounded-[18px] bg-white/70 p-3">
-                    <p className="text-xs uppercase tracking-[0.18em] text-[var(--muted)]">CAE</p>
-                    <p className="mt-1 font-medium">{lastAfipTest.fiscalInvoice.cae}</p>
-                    <p className="mt-2 text-xs text-[var(--muted)]">
-                      Vence {lastAfipTest.fiscalInvoice.caeDueDate}
-                    </p>
-                  </div>
-                  <div className="rounded-[18px] bg-white/70 p-3">
-                    <p className="text-xs uppercase tracking-[0.18em] text-[var(--muted)]">Datos usados</p>
-                    <p className="mt-1 font-medium">
-                      CUIT {lastAfipTest.requestData.cuit} · tipo {lastAfipTest.requestData.voucherType}
-                    </p>
-                    <p className="mt-2 text-xs text-[var(--muted)]">
-                      Receptor {lastAfipTest.requestData.documentType}/{lastAfipTest.requestData.documentNumber} ·{" "}
-                      {formatCurrency(lastAfipTest.requestData.total)}
-                    </p>
-                  </div>
-                </div>
-              </div>
+            {diagnostic.data ? (
+              <p className="text-sm">
+                CUIT {diagnostic.data.cuit} · {diagnostic.data.pointOfSale
+                  ? `Punto ${diagnostic.data.pointOfSale}`
+                  : `Puntos disponibles ${diagnostic.data.activePoints.join(", ") || "ninguno"}`} ·
+                Certificado vigente hasta {new Date(diagnostic.data.certificateExpiresAt).toLocaleDateString("es-AR")}
+              </p>
+            ) : null}
+            {createAfipTest.data ? (
+              <p className="text-sm">
+                Comprobante {createAfipTest.data.fiscalInvoice.pointOfSale}-
+                {String(createAfipTest.data.fiscalInvoice.voucherNumber).padStart(8, "0")} ·
+                CAE {createAfipTest.data.fiscalInvoice.cae} · Vence {createAfipTest.data.fiscalInvoice.caeDueDate}
+              </p>
             ) : null}
           </div>
         </form>

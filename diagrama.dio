@@ -1,0 +1,67 @@
+<mxfile host="65bd71144e">
+    <diagram id="dItEfTYHqL1_tCPT1AVM" name="Page-1">
+        <mxGraphModel dx="1145" dy="573" grid="1" gridSize="5" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="err" parent="1" style="whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;" value="Error / sin respuesta de ARCA: reintentar o dejar la venta pendiente de facturar" vertex="1">
+                    <mxGeometry height="120" width="200" x="360" y="1100" as="geometry"/>
+                </mxCell>
+                <mxCell id="e1" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-1" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-2">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e2" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-2" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-3">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e3" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-3" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-4" value="No">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e4" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-3" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-6" value="Sí">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e5" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-6" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-7" value="B">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e6" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-6" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-8" value="A">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e7" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-8" style="endArrow=classic;html=1;" target="Ig7hKe8mL8Mma-bASJ4e-9">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e8" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-7" style="endArrow=classic;html=1;dashed=1;" target="err" value="Falla">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e9" edge="1" parent="1" source="Ig7hKe8mL8Mma-bASJ4e-9" style="endArrow=classic;html=1;dashed=1;" target="err" value="Falla">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-1" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;" value="Modulo de compra" vertex="1">
+                    <mxGeometry height="120" width="120" x="210" y="35" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-2" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;" value="Cierre de compra" vertex="1">
+                    <mxGeometry height="120" width="120" x="210" y="200" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-3" parent="1" style="rhombus;whiteSpace=wrap;html=1;shapeInside=1;" value="Se factura a ARCA?" vertex="1">
+                    <mxGeometry height="165" width="175" x="190" y="380" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-4" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;" value="se cierra la venta y da el ticket de consumidor final&lt;div&gt;&lt;br&gt;&lt;/div&gt;" vertex="1">
+                    <mxGeometry height="140" width="140" x="525" y="470" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-6" parent="1" style="rhombus;whiteSpace=wrap;html=1;shapeInside=1;" value="Factura A o B ?&amp;nbsp;" vertex="1">
+                    <mxGeometry height="170" width="205" x="175" y="650" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-7" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;" value="se llama a ARCA y cuandos se obtiene el CAE se cierra la venta y se da el ticket con los datos&amp;nbsp;" vertex="1">
+                    <mxGeometry height="160" width="160" x="200" y="890" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-8" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;" value="Datos de cliente para factura&amp;nbsp;" vertex="1">
+                    <mxGeometry height="80" width="80" x="575" y="695" as="geometry"/>
+                </mxCell>
+                <mxCell id="Ig7hKe8mL8Mma-bASJ4e-9" parent="1" style="whiteSpace=wrap;html=1;aspect=fixed;" value="Se llama ARCA se cierra la centa y se da el ticket con los datos&amp;nbsp;" vertex="1">
+                    <mxGeometry height="115" width="115" x="560" y="890" as="geometry"/>
+                </mxCell>
+                <mxCell id="pv07" parent="1" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="&lt;b&gt;Punto de venta ARCA: 07 (Perfumería)&lt;/b&gt;&lt;div&gt;Siempre por defecto en todas las facturas&lt;/div&gt;" vertex="1">
+                    <mxGeometry height="90" width="220" x="420" y="50" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+</mxfile>

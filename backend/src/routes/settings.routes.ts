@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   changePassword,
   createAfipTestTicket,
+  diagnoseArca,
   getSettings,
   updateBusiness,
   updateProfile,
@@ -45,7 +46,6 @@ const businessUpdateSchema = z.object({
     .object({
       taxRate: z.number().min(0).max(100).optional(),
       arcaCuil: z.string().regex(/^\d{2}-?\d{8}-?\d$/).optional(),
-      arcaToken: z.string().min(6).optional(),
     })
     .refine((data) => Object.keys(data).length > 0, {
       message: 'Enviá al menos un campo para actualizar',
@@ -59,6 +59,9 @@ router.get('/', validate(noInputSchema), getSettings);
 router.put('/profile', validate(updateProfileSchema), updateProfile);
 router.put('/password', validate(changePasswordSchema), changePassword);
 router.put('/business', validate(businessUpdateSchema), updateBusiness);
-router.post('/business/arca/test-ticket', validate(noInputSchema), createAfipTestTicket);
+router.get('/business/arca/diagnostic', validate(noInputSchema), diagnoseArca);
+router.post('/business/arca/test-ticket', validate(noInputSchema.extend({
+  body: z.object({ reference: z.string().uuid() }),
+})), createAfipTestTicket);
 
 export const settingsRoutes = router;

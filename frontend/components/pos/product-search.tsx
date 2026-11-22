@@ -1,5 +1,7 @@
 "use client";
 
+import { matchesBarcode } from "@/lib/api/products";
+
 import {
   Banknote,
   CircleCheck,
@@ -20,7 +22,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -233,7 +235,7 @@ export function ProductSearch({
       focusScannerInput();
 
       const cachedMatch = products.find(
-        (product) => product.barcode && normalizeBarcode(product.barcode) === normalized,
+        (product) => matchesBarcode(product, normalized),
       );
 
       setIsResolvingBarcode(true);
@@ -413,10 +415,14 @@ export function ProductSearch({
     focusScannerInput();
   };
 
+  const closeCreateModal = () => {
+    setShowCreateModal(false);
+    focusScannerInput();
+  };
+
   return (
     <>
-      <Card className="border-0 bg-transparent shadow-none ring-0">
-        <CardContent className="space-y-4 px-0 pb-0">
+      <div className="min-w-0">
           <Input
             ref={barcodeInputRef}
             readOnly
@@ -426,15 +432,16 @@ export function ProductSearch({
             className="pointer-events-none absolute h-0 w-0 opacity-0"
           />
 
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_440px] xl:items-start">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(340px,36%)] xl:items-start">
             <div className="space-y-4">
-          <div className="space-y-3 rounded-3xl border border-white/80 bg-white/90 p-4 shadow-[var(--shadow-lg)] ring-1 ring-[var(--border)]/70 backdrop-blur-xl sm:p-5">
+          <div className="space-y-3 rounded-3xl border border-[var(--border)] bg-white p-4 shadow-[var(--shadow-sm)] sm:p-5">
             <div className="flex flex-col gap-3 lg:flex-row">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[var(--primary-strong)]" />
                 <Input
-                  placeholder="Buscar productos por nombre o escanear código..."
-                  className="h-14 rounded-2xl border-[var(--border)] bg-[#f6faf9] pl-12 text-base shadow-none focus-visible:bg-white"
+                  aria-label="Buscar por nombre o código de barras"
+                  placeholder="Nombre o código de barras"
+                  className="h-14 rounded-2xl pl-12 text-base shadow-none"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   onKeyDown={(event) => {
@@ -460,7 +467,7 @@ export function ProductSearch({
                 />
               </div>
 
-              <Button variant="outline" className="h-14 rounded-2xl px-5" onClick={openCustomItemModal}>
+              <Button variant="warning" className="h-14 rounded-2xl px-5" onClick={openCustomItemModal}>
                 <PackagePlus className="h-4 w-4" />
                 Agregar ítem
               </Button>
@@ -530,10 +537,10 @@ export function ProductSearch({
             ) : null}
           </div>
 
-            <section className="rounded-3xl border border-white/80 bg-white/90 p-4 shadow-[var(--shadow-lg)] ring-1 ring-[var(--border)]/70 backdrop-blur-xl sm:p-5" aria-labelledby="current-sale-title">
+            <section className="rounded-3xl border border-[var(--border)] bg-white p-4 shadow-[var(--shadow-sm)] sm:p-5" aria-labelledby="current-sale-title">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-4">
                 <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--peach-soft)] text-[var(--primary-strong)]">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--roasted-peach)] text-[var(--primary-strong)]">
                     <ShoppingBag className="h-5 w-5" />
                   </span>
                   <div>
@@ -553,8 +560,8 @@ export function ProductSearch({
                 ) : null}
               </div>
 
-              <div className="mt-4 hidden grid-cols-[minmax(0,1fr)_130px_150px_110px_44px] gap-3 px-3 text-xs font-semibold uppercase tracking-[0.16em] text-[var(--muted)] md:grid">
-                <span>Detalle del producto</span>
+              <div className="mt-4 hidden grid-cols-[minmax(0,1fr)_112px_minmax(72px,0.45fr)_minmax(72px,0.45fr)_40px] gap-2 rounded-lg bg-[var(--background)] px-3 py-2 text-xs font-bold uppercase tracking-wide text-[var(--secondary)] md:grid">
+                <span>Producto</span>
                 <span className="text-center">Cant.</span>
                 <span className="text-right">Precio</span>
                 <span className="text-right">Total</span>
@@ -565,10 +572,10 @@ export function ProductSearch({
                 {cart.map((item) => (
                   <div
                     key={item.product.id}
-                    className="cursor-pointer rounded-2xl border border-[var(--border)] bg-[#fbfdfc] p-4 transition hover:border-[var(--primary)]/50 hover:bg-white hover:shadow-[var(--shadow-sm)]"
+                    className="cursor-pointer rounded-2xl border border-[var(--border)] bg-white px-3 py-4 transition hover:border-[var(--primary)] hover:bg-[var(--background)]"
                     onClick={() => setEditingPriceProductId(item.product.id)}
                   >
-                    <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_130px_150px_110px_44px] md:items-center">
+                    <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_112px_minmax(72px,0.45fr)_minmax(72px,0.45fr)_40px] md:items-center">
                       <button
                         type="button"
                         className="min-w-0 cursor-pointer text-left"
@@ -615,7 +622,7 @@ export function ProductSearch({
                       <div className="flex items-center justify-between text-sm md:h-10 md:text-right">
                         <span className="text-[var(--muted)] md:hidden">Precio</span>
                         {editingPriceProductId === item.product.id ? (
-                          <div className="relative md:ml-auto md:w-[130px]">
+                          <div className="relative w-full">
                             <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-medium leading-none text-[var(--muted)]">
                               $
                             </span>
@@ -628,7 +635,7 @@ export function ProductSearch({
                               onClick={(event) => event.stopPropagation()}
                               onFocus={(event) => event.currentTarget.select()}
                               autoFocus
-                              className="h-10 w-full rounded-[16px] border-[var(--border)] bg-white pl-7 pr-3 text-right font-semibold tabular-nums"
+                              className="h-10 w-full rounded-xl bg-white pl-7 pr-2 text-right font-semibold tabular-nums"
                               aria-label={`Precio de venta para ${item.product.name}`}
                             />
                           </div>
@@ -669,8 +676,8 @@ export function ProductSearch({
                 ))}
 
                 {!cart.length ? (
-                  <div className="flex min-h-[330px] flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-strong)] bg-[linear-gradient(145deg,#fbfdfc,#f1f8f6)] p-8 text-center">
-                    <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white text-[var(--primary-strong)] shadow-[var(--shadow-sm)]">
+                  <div className="flex min-h-64 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--background)] p-6 text-center">
+                    <span className="flex h-14 w-14 items-center justify-center rounded-xl bg-[var(--cream)] text-[var(--primary-strong)]">
                       <ScanLine className="h-7 w-7" />
                     </span>
                     <p className="mt-5 text-base font-semibold text-[var(--foreground)]">
@@ -685,37 +692,36 @@ export function ProductSearch({
             </section>
             </div>
 
-            <aside className="flex flex-col gap-3 rounded-3xl border border-white/80 bg-white/92 p-3 shadow-[var(--shadow-lg)] ring-1 ring-[var(--border)]/70 backdrop-blur-xl xl:sticky xl:top-[116px]" aria-labelledby="payment-summary-title">
+            <aside className="flex flex-col gap-3 rounded-3xl border border-[var(--border)] bg-white p-3 shadow-[var(--shadow-sm)] xl:sticky xl:top-[116px]" aria-labelledby="payment-summary-title">
               <div className="space-y-3">
-              <div className="relative overflow-hidden rounded-2xl bg-[linear-gradient(145deg,#f0f8f6,#e5f3ef)] p-3">
-                <div className="pointer-events-none absolute -right-10 -top-14 h-36 w-36 rounded-full border-[26px] border-white/50" />
-                <div className="relative">
+              <div className="rounded-2xl bg-[var(--success)] p-4 text-white">
+                <div>
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-[var(--primary-strong)] shadow-[var(--shadow-sm)]">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white">
                         <ReceiptText className="h-4 w-4" />
                       </span>
-                      <p id="payment-summary-title" className="text-base font-semibold text-[var(--foreground)]">
+                      <p id="payment-summary-title" className="text-base font-bold">
                         Resumen de pago
                       </p>
                     </div>
-                    <Tooltip content="Cantidad total de unidades agregadas a la venta actual."><span className="rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-[var(--secondary)]">
+                    <Tooltip content="Cantidad total de unidades agregadas a la venta actual."><span className="shrink-0 rounded-full bg-[var(--cream)] px-2.5 py-1 text-xs font-bold text-[var(--primary-strong)]">
                       {cartUnits} {cartUnits === 1 ? "unidad" : "unidades"}
                     </span></Tooltip>
                   </div>
                   <div className="mt-3 flex items-end justify-between gap-3">
                     <div>
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-white/85">
                         Total a cobrar
                       </p>
-                      <p className="mt-0.5 text-3xl font-bold tracking-tight text-[var(--primary-strong)]">
+                      <p className="mt-0.5 text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">
                         {formatCurrency(totalToPay)}
                       </p>
                     </div>
-                    <div className="pb-1 text-right text-[11px] text-[var(--muted)]">
+                    <div className="pb-1 text-right text-xs text-white/85">
                       <p>Subtotal {formatCurrency(total)}</p>
                       {effectiveDiscountPercent > 0 ? (
-                        <p className="mt-0.5 font-semibold text-[var(--primary-strong)]">
+                        <p className="mt-0.5 font-semibold text-[var(--cream)]">
                           -{formatCurrency(discountAmount)}
                         </p>
                       ) : null}
@@ -739,22 +745,22 @@ export function ProductSearch({
                         title={PAYMENT_METHOD_LABELS[method]}
                         onClick={() => handlePaymentMethodSelect(method)}
                         className={cn(
-                          "relative flex min-h-11 min-w-0 items-center justify-start gap-2 rounded-xl border px-3 py-2 pr-8 text-left text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)]",
+                          "relative flex min-h-11 min-w-0 items-center justify-start gap-1.5 rounded-xl border px-2 py-2 text-left text-sm sm:gap-2 sm:px-3 font-semibold transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)]",
                           active
-                            ? "border-[var(--primary-strong)] bg-[var(--primary-soft)] text-[var(--primary-strong)] shadow-[var(--shadow-sm)]"
-                            : "border-[var(--border)] bg-white text-[var(--secondary)] hover:border-[var(--primary)]",
+                            ? "border-[var(--primary-strong)] bg-[var(--primary-strong)] pr-7 text-white max-[360px]:pr-2"
+                            : "border-[var(--border-strong)] bg-white text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--background)]",
                         )}
                       >
                         <MethodIcon className="h-4 w-4 shrink-0" />
-                        <span className="whitespace-nowrap">{PAYMENT_METHOD_LABELS[method]}</span>
-                        {active ? <CircleCheck className="absolute right-2 h-3.5 w-3.5" /> : null}
+                        <span className="min-w-0 leading-tight [overflow-wrap:anywhere] max-[360px]:text-xs">{PAYMENT_METHOD_LABELS[method]}</span>
+                        {active ? <CircleCheck className="absolute right-2 h-3.5 w-3.5 text-[var(--cream)] max-[360px]:hidden" /> : null}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="grid grid-cols-[112px_minmax(0,1fr)] gap-2 rounded-2xl border border-[var(--border)] bg-[#fbfdfc] p-3">
+              <div className="grid grid-cols-[minmax(84px,0.55fr)_minmax(0,1fr)] gap-2 rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="sale-discount">Descuento</Label>
                   <div className="relative">
@@ -847,20 +853,24 @@ export function ProductSearch({
               ) : null}
               </div>
 
-              <div className="shrink-0 border-t border-[var(--border)] bg-white/95 pt-3">
-                <Button className="h-14 w-full text-base" disabled={!canCheckout || isSubmitting} onClick={handleCheckout}>
+              <div className="shrink-0 border-t border-[var(--border)] pt-3">
+                <Button
+                  variant="success"
+                  className="h-14 w-full text-base font-bold disabled:bg-[var(--eucalyptus-soft)] disabled:text-[var(--success)] disabled:opacity-100"
+                  disabled={!canCheckout || isSubmitting}
+                  onClick={handleCheckout}
+                >
                   {isSubmitting ? <Spinner size="sm" /> : <CircleCheck className="h-5 w-5" />}
                   {isSubmitting ? "Completando venta..." : `Cobrar ${formatCurrency(totalToPay)}`}
                 </Button>
               </div>
             </aside>
           </div>
-        </CardContent>
-      </Card>
+      </div>
 
       {showCreateModal ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(28,39,39,0.32)] p-4 backdrop-blur-sm sm:items-center">
-          <div className="max-h-[calc(100vh-2rem)] w-full max-w-2xl overflow-y-auto rounded-3xl border border-white/80 bg-white/96 p-6 shadow-[0_36px_90px_-32px_rgba(16,39,36,0.55)] ring-1 ring-[var(--border)]/70 backdrop-blur-xl">
+        <Modal label="Agregar producto" onClose={closeCreateModal}>
+          <ModalPanel className="max-w-2xl p-3 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
@@ -1012,10 +1022,7 @@ export function ProductSearch({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    focusScannerInput();
-                  }}
+                  onClick={closeCreateModal}
                 >
                   Cancelar
                 </Button>
@@ -1025,8 +1032,8 @@ export function ProductSearch({
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
+          </ModalPanel>
+        </Modal>
       ) : null}
     </>
   );

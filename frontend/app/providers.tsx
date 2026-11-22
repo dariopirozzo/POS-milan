@@ -16,7 +16,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           <LiveUpdatesProvider>{children}</LiveUpdatesProvider>
         </OfflineSyncProvider>
       </ProductCacheWarmupProvider>
-      <Toaster />
+      <div id="app-toasts"><Toaster /></div>
     </QueryProvider>
   );
 }

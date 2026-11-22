@@ -2,10 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   createSale,
+  recordAccountReceipt,
   deleteSale,
   getSaleDetail,
   issueFiscalTicket,
   listSales,
+  listSalesHistory,
+  getHistoricalSale,
   retrySaleBilling,
 } from '../controllers/sales.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
@@ -16,6 +19,7 @@ const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/);
 const MAX_SALE_UNITS = 100;
 
 const paymentMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_card', 'mixed', 'card', 'mercadopago']);
+const receiptMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_card']);
 const invoiceTypeSchema = z.enum(['consumer_final', 'fiscal_ticket']);
 
 const createSaleBodySchema = z
@@ -24,6 +28,7 @@ const createSaleBodySchema = z
     invoiceType: invoiceTypeSchema.optional(),
     paymentMethod: paymentMethodSchema,
     customerId: objectIdSchema.optional(),
+    initialPayment: z.number().finite().min(0).optional(),
     discountPercentage: z.number().min(0).max(100).optional(),
     paymentBreakdown: z
       .array(
@@ -89,10 +94,27 @@ const retrySaleBillingSchema = z.object({
 
 router.use(authMiddleware);
 router.get('/', validate(listSalesSchema), listSales);
+router.get('/history', validate(listSalesSchema.extend({
+  query: z.object({
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    page: z.string().regex(/^[1-9]\d{0,6}$/).optional(),
+  }),
+})), listSalesHistory);
+router.get('/history/:id', validate(saleIdParamsSchema.extend({
+  params: z.object({ id: z.string().regex(/^\d{1,10}$/) }),
+})), getHistoricalSale);
 router.get('/:id', validate(saleIdParamsSchema), getSaleDetail);
 router.delete('/:id', validate(saleIdParamsSchema), deleteSale);
 router.post('/:id/retry-billing', validate(retrySaleBillingSchema), retrySaleBilling);
 router.post('/:id/issue-fiscal-ticket', validate(retrySaleBillingSchema), issueFiscalTicket);
+router.post('/:id/account-receipts', validate(saleIdParamsSchema.extend({
+  body: z.object({
+    reference: z.string().uuid(),
+    method: receiptMethodSchema,
+    amount: z.number().finite().min(0.01),
+  }),
+})), recordAccountReceipt);
 router.post('/', validate(createSaleSchema), createSale);
 
 export const salesRoutes = router;

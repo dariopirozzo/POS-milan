@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { Product } from '../models/Product';
 import { Sale } from '../models/Sale';
 import { SaleItem } from '../models/SaleItem';
+import { salesHistoryRange } from './sales-history.service';
 import { productRepository } from '../repositories/product.repository';
 
 function toObjectId(id: string) {
@@ -40,92 +41,60 @@ const completedJoinedSaleStatusMatch = [
 
 export class AnalyticsService {
   async getSalesInsightsByRange(businessId: string, fromDate: string, toDate: string) {
-    const from = startOfDay(new Date(fromDate));
-    const to = endOfDay(new Date(toDate));
-
-    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
-      throw new Error('Invalid date range');
-    }
-
+    const { start, end } = salesHistoryRange(fromDate, toDate);
     const businessObjectId = toObjectId(businessId);
+    const historical = { businessId: businessObjectId, FechaBaja: null, Fecha: { $gte: fromDate, $lte: toDate } };
 
     const [salesSummary, topProductRows] = await Promise.all([
       Sale.aggregate([
-        {
-          $match: {
-            businessId: businessObjectId,
-            $or: completedSaleStatusMatch,
-            createdAt: { $gte: from, $lte: to },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            totalSales: { $sum: '$total' },
-            salesCount: { $sum: 1 },
-          },
-        },
+        { $match: { businessId: businessObjectId, $or: completedSaleStatusMatch, createdAt: { $gte: start, $lte: end } } },
+        { $project: { revenue: '$total', count: { $literal: 1 } } },
+        { $unionWith: { coll: 'dsi_ventas', pipeline: [
+          { $match: historical },
+          { $project: { revenue: { $multiply: ['$Signo', '$ImpTotal'] }, count: { $cond: [{ $eq: ['$Tipo', 'F'] }, 1, 0] } } },
+        ] } },
+        { $group: { _id: null, totalSales: { $sum: '$revenue' }, salesCount: { $sum: '$count' } } },
       ]),
       SaleItem.aggregate([
-        {
-          $lookup: {
-            from: 'sales',
-            localField: 'saleId',
-            foreignField: '_id',
-            as: 'sale',
-          },
-        },
+        { $lookup: { from: 'sales', localField: 'saleId', foreignField: '_id', as: 'sale' } },
         { $unwind: '$sale' },
-        {
-          $match: {
-            'sale.businessId': businessObjectId,
-            $or: completedJoinedSaleStatusMatch,
-            'sale.createdAt': { $gte: from, $lte: to },
-          },
-        },
-        {
-          $group: {
-            _id: '$productId',
-            quantitySold: { $sum: '$quantity' },
-            totalRevenue: { $sum: { $multiply: ['$quantity', '$price'] } },
-          },
-        },
-        {
-          $lookup: {
-            from: 'products',
-            localField: '_id',
-            foreignField: '_id',
-            as: 'product',
-          },
-        },
-        { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
-        {
-          $project: {
-            _id: 0,
-            productId: '$_id',
-            productName: { $ifNull: ['$product.name', 'Producto sin nombre'] },
-            quantitySold: 1,
-            totalRevenue: 1,
-          },
-        },
-        { $sort: { quantitySold: -1, totalRevenue: -1 } },
+        { $match: { 'sale.businessId': businessObjectId, $or: completedJoinedSaleStatusMatch, 'sale.createdAt': { $gte: start, $lte: end } } },
+        { $group: {
+          _id: '$productId', quantity: { $sum: '$quantity' },
+          revenue: { $sum: { $multiply: ['$quantity', '$price'] } }, name: { $last: '$productName' },
+        } },
+        { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'product' } },
+        { $project: { code: { $cond: [{ $gt: [{ $ifNull: [{ $first: '$product.barcode' }, ''] }, ''] }, { $first: '$product.barcode' }, { $toString: '$_id' }] }, quantity: 1, revenue: 1,
+          name: { $ifNull: [{ $first: '$product.name' }, '$name'] } } },
+        { $unionWith: { coll: 'dsi_ventas', pipeline: [
+          { $match: { ...historical, Tipo: 'F' } },
+          { $unwind: '$detalle' },
+          { $group: {
+            _id: '$detalle.CodArticulo', quantity: { $sum: '$detalle.Cantidad' },
+            revenue: { $sum: { $multiply: ['$detalle.ImpNeto', { $add: [1, { $divide: [{ $ifNull: ['$detalle.PorIva', 0] }, 100] }] }] } },
+            name: { $max: '$detalle.Descripcion' },
+          } },
+          { $project: { code: '$_id', quantity: 1, revenue: 1, name: 1 } },
+        ] } },
+        { $group: { _id: '$code', quantitySold: { $sum: '$quantity' }, totalRevenue: { $sum: '$revenue' }, name: { $max: '$name' } } },
+        { $sort: { quantitySold: -1, totalRevenue: -1, _id: 1 } },
         { $limit: 1 },
       ]),
     ]);
 
+    const top = topProductRows[0];
+    const archived = top && !top.name
+      ? await Sale.db.db!.collection('dsi_productos').findOne({ businessId: businessObjectId, CodArticulo: top._id }, { projection: { Descripcion: 1 } })
+      : null;
     return {
-      from: from.toISOString().slice(0, 10),
-      to: to.toISOString().slice(0, 10),
+      from: fromDate,
+      to: toDate,
       salesCount: Number(salesSummary[0]?.salesCount ?? 0),
       totalSales: round(Number(salesSummary[0]?.totalSales ?? 0)),
-      topProduct: topProductRows[0]
-        ? {
-            productId: String(topProductRows[0].productId),
-            name: String(topProductRows[0].productName),
-            quantitySold: Number(topProductRows[0].quantitySold ?? 0),
-            totalRevenue: round(Number(topProductRows[0].totalRevenue ?? 0)),
-          }
-        : null,
+      topProduct: top ? {
+        productId: String(top._id), name: top.name || archived?.Descripcion || String(top._id),
+        quantitySold: Number(top.quantitySold), totalRevenue: round(Number(top.totalRevenue)),
+      } : null,
     };
   }
 

@@ -1,10 +1,11 @@
+import { ArcaAttempt } from '../models/ArcaAttempt';
 import mongoose from 'mongoose';
 import { afipBillingService } from './afip-billing.service';
 import { Business, type IBusiness } from '../models/Business';
 import { CashRegisterSession, type ICashRegisterSession } from '../models/CashRegisterSession';
-import { Customer, type ICustomer } from '../models/Customer';
-import { Product } from '../models/Product';
-import { Sale, type ISaleCustomerSnapshot } from '../models/Sale';
+import { Customer, activeCustomerFilter, type ICustomer } from '../models/Customer';
+import { Product, type VatTreatment } from '../models/Product';
+import { Sale, type ISaleCustomerSnapshot, type ISale } from '../models/Sale';
 import { SequenceCounter } from '../models/SequenceCounter';
 import { StockMovement } from '../models/StockMovement';
 import { User } from '../models/User';
@@ -27,6 +28,7 @@ import {
   type PaymentAllocation,
   type PaymentMethod,
   type SaleStatus,
+  type SinglePaymentMethod,
 } from '../utils/sales';
 
 interface CreateSaleInput {
@@ -40,6 +42,7 @@ interface CreateSaleInput {
   discountPercentage?: number;
   printRequested?: boolean;
   customerId?: string;
+  initialPayment?: number;
   items: Array<{
     productId: string;
     quantity: number;
@@ -56,6 +59,7 @@ type SaleItemPayload = {
   quantity: number;
   price: number;
   barcode?: string | null;
+  vatTreatment?: VatTreatment | null;
 };
 
 type BillingAttemptInput = {
@@ -166,6 +170,7 @@ function buildSaleTicketPayload(input: {
       unitPrice: item.price,
       lineTotal: roundAmount(item.quantity * item.price),
       barcode: item.barcode ?? null,
+      vatTreatment: item.vatTreatment,
     })),
     total: input.total,
     billingStatus: input.billingStatus,
@@ -268,6 +273,15 @@ function getSaleItemUnits(items: CreateSaleInput['items']) {
   return items.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0);
 }
 
+function getInitialBreakdown(sale: Pick<ISale, 'paymentMethod' | 'paymentBreakdown' | 'total' | 'initialPayment'>) {
+  if (sale.initialPayment === 0) return [];
+  return normalizePaymentBreakdown({
+    paymentMethod: sale.paymentMethod,
+    paymentBreakdown: sale.paymentBreakdown,
+    total: sale.initialPayment ?? sale.total,
+  }).paymentBreakdown;
+}
+
 function mapSaleSummaryRow(input: {
   row: {
     _id: unknown;
@@ -280,6 +294,7 @@ function mapSaleSummaryRow(input: {
     invoiceType?: string;
     paymentMethod?: string;
     paymentBreakdown?: Array<{ method?: string; amount?: number }>;
+    initialPayment?: number;
     createdByUserId?: unknown;
     customerId?: unknown;
     customerSnapshot?: ISaleCustomerSnapshot | null;
@@ -296,10 +311,10 @@ function mapSaleSummaryRow(input: {
   userMap: Map<string, { _id: unknown; name: string; email: string }>;
 }) {
   const paymentMethod = normalizeLegacyPaymentMethod(String(input.row.paymentMethod ?? 'cash'));
-  const paymentBreakdown = normalizePaymentBreakdown({
+  const paymentBreakdown = input.row.initialPayment === 0 ? [] : normalizePaymentBreakdown({
     paymentMethod,
     paymentBreakdown: Array.isArray(input.row.paymentBreakdown) ? input.row.paymentBreakdown : [],
-    total: Number(input.row.total ?? 0),
+    total: Number(input.row.initialPayment ?? input.row.total ?? 0),
   }).paymentBreakdown;
 
   const session = input.row.cashRegisterSessionId
@@ -362,10 +377,12 @@ export class SalesService {
     let customerSnapshot: ISaleCustomerSnapshot | null = null;
 
     if (input.customerId) {
-      const customerQuery = Customer.findOne({
+      // Share a write with customer deactivation so a concurrent sale checks the same record.
+      const customerQuery = Customer.findOneAndUpdate({
         _id: input.customerId,
         businessId,
-      });
+        ...activeCustomerFilter,
+      }, { $inc: { salesRevision: 1 } }, { timestamps: false });
 
       if (session) {
         customerQuery.session(session);
@@ -382,6 +399,9 @@ export class SalesService {
 
     const invoiceType = normalizeInvoiceType(input.invoiceType);
     const requestedPaymentMethod = normalizeLegacyPaymentMethod(input.paymentMethod);
+    if (input.initialPayment !== undefined && invoiceType === 'fiscal_ticket') {
+      throw new AppError('Registrá la venta a cuenta antes de solicitar su factura fiscal', 400);
+    }
     const shouldDeferOperationalImpact = Boolean(customerSnapshot) && invoiceType === 'fiscal_ticket';
     let subtotal = 0;
     const saleItemsPayload: SaleItemPayload[] = [];
@@ -450,6 +470,7 @@ export class SalesService {
         quantity: item.quantity,
         price: resolvedPrice,
         barcode: product.barcode ?? null,
+        vatTreatment: product.vatTreatment ?? null,
       });
     }
 
@@ -459,10 +480,16 @@ export class SalesService {
       discountPercentage: input.discountPercentage,
     });
 
-    const normalizedPayments = normalizePaymentBreakdown({
+    const initialPayment = input.initialPayment === undefined ? undefined : roundAmount(input.initialPayment);
+    if (initialPayment !== undefined && (!customerSnapshot || requestedPaymentMethod === 'mixed' || initialPayment > financials.total)) {
+      throw new AppError('La venta a cuenta necesita un cliente y un anticipo válido de un solo medio', 400);
+    }
+    const normalizedPayments = initialPayment === 0
+      ? { paymentMethod: requestedPaymentMethod, paymentBreakdown: [] }
+      : normalizePaymentBreakdown({
       paymentMethod: requestedPaymentMethod,
       paymentBreakdown: input.paymentBreakdown,
-      total: financials.total,
+      total: initialPayment ?? financials.total,
     });
 
     let activeSession: ICashRegisterSession | null = null;
@@ -473,6 +500,9 @@ export class SalesService {
         activeSessionQuery.session(session);
       }
       activeSession = await activeSessionQuery;
+      if (initialPayment !== undefined && initialPayment > 0 && !activeSession) {
+        throw new AppError('Abrí la caja antes de registrar el anticipo', 409);
+      }
     }
 
     const saleCreatedAt = new Date();
@@ -497,6 +527,7 @@ export class SalesService {
         invoiceType,
         paymentMethod: normalizedPayments.paymentMethod,
         paymentBreakdown: normalizedPayments.paymentBreakdown,
+        initialPayment,
         clientReference: String(input.clientReference ?? '').trim() || undefined,
         cashRegisterSessionId: activeSession ? String(activeSession._id) : undefined,
         billingStatus,
@@ -543,6 +574,7 @@ export class SalesService {
         productName: item.productName,
         quantity: item.quantity,
         price: item.price,
+        vatTreatment: item.vatTreatment,
       })),
       session,
     );
@@ -594,6 +626,15 @@ export class SalesService {
         createdAt: input.createdAt,
         total: input.total,
         baseTicketPayload: input.baseTicketPayload,
+        beforeSubmit: async () => {
+          const sale = await Sale.updateOne({
+            _id: input.saleId,
+            businessId: input.businessId,
+            status: { $ne: 'cancelled' },
+            billingStatus: { $ne: 'billed' },
+          }, { $set: { fiscalEmissionStartedAt: new Date() } });
+          if (!sale.matchedCount) throw new AppError('La venta ya no está disponible para facturar', 409);
+        },
       });
 
       await salesRepository.updateSaleBilling(input.businessId, input.saleId, {
@@ -710,11 +751,7 @@ export class SalesService {
     const activeSession = await activeSessionQuery;
 
     if (activeSession) {
-      const paymentBreakdown = normalizePaymentBreakdown({
-        paymentMethod: sale.paymentMethod,
-        paymentBreakdown: sale.paymentBreakdown,
-        total: Number(sale.total ?? 0),
-      }).paymentBreakdown;
+      const paymentBreakdown = getInitialBreakdown(sale);
       const paymentTotals = paymentTotalsFromBreakdown(paymentBreakdown);
 
       activeSession.salesCount += 1;
@@ -793,6 +830,7 @@ export class SalesService {
         }
 
         if (shouldRetryWithoutTransaction(error)) {
+          if (input.initialPayment !== undefined) throw new AppError('La venta a cuenta requiere MongoDB con transacciones', 503);
           createdSale = await this.createSaleRecord(businessId, userId, input);
           lastError = null;
           break;
@@ -911,6 +949,7 @@ export class SalesService {
       productName: item.productName?.trim() || 'Producto',
       quantity: item.quantity,
       price: item.price,
+      vatTreatment: item.vatTreatment,
     }));
     const billingCreatedAt = new Date();
 
@@ -920,7 +959,7 @@ export class SalesService {
       businessName: business.name,
       businessAddress: business.address,
       businessCuil: business.arcaCuil,
-      taxRate: business.taxRate,
+      taxRate: Number(sale.ticketPayload?.taxRate ?? business.taxRate),
       ticketNumber,
       createdAt: sale.createdAt,
       invoiceType: 'fiscal_ticket',
@@ -1001,8 +1040,8 @@ export class SalesService {
     return this.retrySaleBilling(businessId, saleId);
   }
 
-  async listSales(businessId: string, limit = 100) {
-    const rows = await salesRepository.listSales(businessId, limit);
+  async listSales(businessId: string, limit = 100, ids?: mongoose.Types.ObjectId[]) {
+    const rows = await salesRepository.listSales(businessId, limit, ids);
     const sessionIds = rows
       .map((row) => row.cashRegisterSessionId)
       .filter(Boolean)
@@ -1062,11 +1101,7 @@ export class SalesService {
     const sellerUser = sellerUserId ? await User.findById(sellerUserId).select('name email') : null;
 
     const paymentMethod = normalizeLegacyPaymentMethod(String(sale.paymentMethod ?? 'cash'));
-    const paymentBreakdown = normalizePaymentBreakdown({
-      paymentMethod,
-      paymentBreakdown: sale.paymentBreakdown,
-      total: Number(sale.total ?? 0),
-    }).paymentBreakdown;
+    const paymentBreakdown = getInitialBreakdown(sale);
 
     const productIds = items.map((item) => item.productId);
     const products = productIds.length
@@ -1112,8 +1147,45 @@ export class SalesService {
       customer: mapCustomerSnapshot(sale.customerSnapshot ?? null),
       cashRegisterSession: cashRegisterSession ? mapSessionSummary(cashRegisterSession) : null,
       ticketPayload: sale.ticketPayload ?? null,
+      initialPayment: sale.initialPayment ?? null,
+      accountReceipts: sale.accountReceipts ?? [],
       items: detailItems,
     };
+  }
+
+  async recordAccountReceipt(businessId: string, userId: string, saleId: string, input: {
+    reference: string; method: SinglePaymentMethod; amount: number;
+  }) {
+    const amount = roundAmount(input.amount);
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const sale = await Sale.findOne({ _id: saleId, businessId, status: 'completed' }).session(session);
+        if (!sale || sale.initialPayment === undefined) throw new AppError('Venta a cuenta no encontrada', 404);
+        const receipts = sale.accountReceipts ?? [];
+        const recorded = receipts.find(receipt => receipt.reference === input.reference);
+        if (recorded) {
+          if (recorded.amount !== amount || recorded.method !== input.method) throw new AppError('El identificador ya corresponde a otro cobro', 409);
+          return;
+        }
+        const paid = receipts.reduce((sum, receipt) => sum + receipt.amount, sale.initialPayment);
+        if (amount <= 0 || amount > roundAmount(sale.total - paid)) throw new AppError('El importe supera el saldo pendiente o es inválido', 400);
+        const cash = await CashRegisterSession.findOne({ businessId, status: 'open' }).session(session);
+        if (!cash) throw new AppError('Abrí la caja antes de registrar el cobro', 409);
+        receipts.push({
+          reference: input.reference, method: input.method, amount,
+          sessionId: cash._id as mongoose.Types.ObjectId, userId: new mongoose.Types.ObjectId(userId), createdAt: new Date(),
+        });
+        sale.accountReceipts = receipts;
+        cash.paymentTotals = mergePaymentTotals(cash.paymentTotals, { [input.method]: amount });
+        if (input.method === 'cash') cash.expectedCash = roundAmount(cash.expectedCash + amount);
+        await sale.save({ session });
+        await cash.save({ session });
+      });
+    } finally {
+      await session.endSession();
+    }
+    return this.getSaleDetail(businessId, saleId);
   }
 
   async deleteSale(businessId: string, saleId: string) {
@@ -1126,6 +1198,13 @@ export class SalesService {
       if (!sale) {
         throw new AppError('Venta no encontrada', 404);
       }
+      if (sale.fiscalEmissionStartedAt) {
+        const attempt = await ArcaAttempt.exists({ operationKey: `sale:${saleId}`, current: true }).session(session);
+        if (attempt) throw new AppError('La venta tiene una emisión fiscal registrada. Conciliá el comprobante antes de revertirla.', 409);
+      }
+      if (sale.accountReceipts?.length || sale.fiscalInvoice?.cae) {
+        throw new AppError('La venta tiene cobros o un comprobante fiscal. Requiere una reversión registrada.', 409);
+      }
       const items = await salesRepository.getSaleItems(saleId, session);
 
       if (sale.cashRegisterSessionId) {
@@ -1135,11 +1214,7 @@ export class SalesService {
         }).session(session);
 
         if (cashSession) {
-          const paymentBreakdown = normalizePaymentBreakdown({
-            paymentMethod: normalizeLegacyPaymentMethod(String(sale.paymentMethod ?? 'cash')),
-            paymentBreakdown: sale.paymentBreakdown,
-            total: Number(sale.total ?? 0),
-          }).paymentBreakdown;
+          const paymentBreakdown = getInitialBreakdown(sale);
 
           cashSession.salesCount = Math.max(0, Number(cashSession.salesCount ?? 0) - 1);
           cashSession.salesTotal = roundAmount(

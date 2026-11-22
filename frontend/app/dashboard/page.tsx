@@ -104,9 +104,7 @@ export default function DashboardPage() {
 
       {!isLoading && data ? (
         <div className="space-y-5">
-          <Card className="relative overflow-hidden border-0 bg-[image:var(--milan-header)] text-white ring-0">
-            <div className="pointer-events-none absolute -right-16 -top-28 h-80 w-80 rounded-full border-[54px] border-white/10" />
-            <div className="pointer-events-none absolute bottom-0 right-[28%] h-32 w-32 translate-y-20 rounded-full bg-[var(--eucalyptus)]/25" />
+          <Card className="relative overflow-hidden border-0 bg-[var(--primary-strong)] text-white ring-0">
             <CardContent className="relative p-6 sm:p-8">
               <div className="flex flex-col gap-7 xl:flex-row xl:items-end xl:justify-between">
                 <div>
@@ -187,7 +185,7 @@ export default function DashboardPage() {
             </div>
           </section>
 
-          <div className="grid gap-5 xl:grid-cols-[1.35fr_0.85fr]">
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)]">
             <Card className="bg-white/92">
               <CardHeader className="flex-row items-start justify-between gap-4 pb-3">
                 <div>
@@ -199,7 +197,7 @@ export default function DashboardPage() {
                 </span>
               </CardHeader>
               <CardContent>
-                <div className="h-80">
+                <div className="relative h-64 min-w-0 sm:h-80">
                   <SalesLineChart labels={data.salesByDay.map((entry) => entry.day)} values={data.salesByDay.map((entry) => entry.amount)} />
                 </div>
               </CardContent>
@@ -217,7 +215,7 @@ export default function DashboardPage() {
               </CardHeader>
               <CardContent>
                 {data.topProducts.length > 0 ? (
-                  <div className="h-80">
+                  <div className="relative h-64 min-w-0 sm:h-80">
                     <TopProductsChart labels={data.topProducts.map((entry) => entry.product)} values={data.topProducts.map((entry) => entry.amount)} />
                   </div>
                 ) : (
@@ -241,11 +239,11 @@ export default function DashboardPage() {
                 </span>
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.13em] text-[var(--muted)]">Más vendido</p>
-                  <p className="mt-1 font-semibold text-[var(--foreground)]">{data.metrics.topSellingProduct}</p>
+                  <p className="mt-1 font-semibold text-[var(--foreground)] [overflow-wrap:anywhere]">{data.metrics.topSellingProduct}</p>
                 </div>
               </div>
               <Button asChild variant="outline" size="sm">
-                <Link href="/purchases">Ver historial <ArrowRight className="h-4 w-4" /></Link>
+                <Link href="/sales">Ver historial <ArrowRight className="h-4 w-4" /></Link>
               </Button>
             </CardContent>
           </Card>

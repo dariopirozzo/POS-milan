@@ -1,3 +1,4 @@
+import type { VatTreatment } from '../models/Product';
 import { Schema, model, Document, Types } from 'mongoose';
 
 export interface ISaleItem extends Document {
@@ -6,6 +7,7 @@ export interface ISaleItem extends Document {
   productName?: string;
   quantity: number;
   price: number;
+  vatTreatment?: VatTreatment | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -17,6 +19,7 @@ const saleItemSchema = new Schema<ISaleItem>(
     productName: { type: String, trim: true },
     quantity: { type: Number, required: true, min: 1 },
     price: { type: Number, required: true, min: 0 },
+    vatTreatment: Schema.Types.Mixed,
   },
   {
     timestamps: true,

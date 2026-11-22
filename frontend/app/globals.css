@@ -12,26 +12,26 @@
   --cream-soft: #fbefda;
   --milan-font: "PT Sans", sans-serif;
 
-  --background: #faf5ed;
-  --foreground: #332820;
-  --primary: #88674c;
-  --primary-hover: #73553e;
-  --primary-strong: #513d30;
+  --background: #f6f5f3;
+  --foreground: #29211c;
+  --primary: #73553e;
+  --primary-hover: #594132;
+  --primary-strong: #3b2a21;
   --primary-soft: color-mix(in srgb, var(--whole-wheat) 65%, white);
   --secondary: #53473e;
   --tertiary: var(--cream);
   --neutral: #706054;
-  --card: rgba(255, 252, 247, 0.92);
-  --card-strong: #fffcf7;
-  --border: var(--whole-wheat);
-  --border-strong: #c7b29d;
-  --muted: #695a50;
+  --card: #fff;
+  --card-strong: var(--card);
+  --border: #ded8d1;
+  --border-strong: #97887a;
+  --muted: #61554c;
   --danger: #a33b36;
-  --success: #396351;
-  --ring: rgba(136, 103, 76, 0.28);
-  --shadow-sm: 0 8px 24px -18px rgba(81, 61, 48, 0.28);
-  --shadow-lg: 0 28px 70px -42px rgba(81, 61, 48, 0.42);
-  --milan-header: linear-gradient(120deg, #443127, #6b4d38 62%, #75553e);
+  --success: #30594b;
+  --success-hover: #25463b;
+  --ring: rgba(115, 85, 62, 0.35);
+  --shadow-sm: 0 2px 4px rgba(59, 42, 33, 0.06);
+  --shadow-lg: 0 6px 18px rgba(59, 42, 33, 0.07);
 }
 
 @theme inline {
@@ -51,24 +51,14 @@ html,
 body {
   min-height: 100vh;
   margin: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
   width: 100%;
 }
 
 body {
-  background:
-    radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--roasted-peach) 30%, transparent), transparent 28rem),
-    radial-gradient(circle at 100% 18%, color-mix(in srgb, var(--cream) 48%, transparent), transparent 32rem),
-    var(--background);
+  background: var(--background);
   color: var(--foreground);
   font-family: var(--milan-font);
-}
-
-button,
-input,
-select,
-textarea {
-  font: inherit;
 }
 
 ::selection {
@@ -104,4 +94,41 @@ textarea {
   border: 2px solid transparent;
   border-radius: 999px;
   background-clip: padding-box;
+}
+
+html:has(.modal-viewport[open]) {
+  overflow: hidden;
+}
+
+body:has(.modal-viewport[open]) #app-toasts {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  html:has([data-mobile-nav]) {
+    overflow: hidden;
+  }
+}
+
+.modal-viewport {
+  inset: auto;
+  top: var(--modal-top, 0px);
+  left: var(--modal-left, 0px);
+  width: var(--modal-width, 100%);
+  height: var(--modal-height, 100dvh);
+}
+
+.modal-frame {
+  --modal-padding: 0.5rem;
+  padding:
+    max(var(--modal-padding), env(safe-area-inset-top))
+    max(var(--modal-padding), env(safe-area-inset-right))
+    max(var(--modal-padding), env(safe-area-inset-bottom))
+    max(var(--modal-padding), env(safe-area-inset-left));
+}
+
+@media (min-width: 640px) and (min-height: 500px) {
+  .modal-frame {
+    --modal-padding: 1rem;
+  }
 }

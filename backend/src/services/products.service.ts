@@ -1,3 +1,4 @@
+import type { VatTreatment } from '../models/Product';
 import { productRepository } from '../repositories/product.repository';
 import { AppError } from '../utils/appError';
 
@@ -17,6 +18,7 @@ interface CreateProductInput {
   price: number;
   stock: number;
   minimumStock: number;
+  vatTreatment?: VatTreatment | null;
 }
 
 interface UpdateProductInput {
@@ -28,6 +30,7 @@ interface UpdateProductInput {
   price?: number;
   stock?: number;
   minimumStock?: number;
+  vatTreatment?: VatTreatment | null;
 }
 
 export class ProductsService {

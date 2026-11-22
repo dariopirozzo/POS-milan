@@ -1,3 +1,5 @@
+import { summarizeHistoricalCash } from './cash-history.service';
+import { salesHistoryRange } from './sales-history.service';
 import { Types } from 'mongoose';
 import { CashRegisterSession } from '../models/CashRegisterSession';
 import { Sale } from '../models/Sale';
@@ -166,52 +168,8 @@ export class CashRegisterService {
     return { cutoff: cutoff.toISOString(), closedCount: closedIds.length, closedIds };
   }
 
-  private parseDateInput(value: string) {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
-
-    if (!match) {
-      const fallback = new Date(value);
-      return Number.isNaN(fallback.getTime()) ? null : fallback;
-    }
-
-    const year = Number(match[1]);
-    const monthIndex = Number(match[2]) - 1;
-    const day = Number(match[3]);
-    const parsed = new Date(year, monthIndex, day, 0, 0, 0, 0);
-
-    if (
-      parsed.getFullYear() !== year ||
-      parsed.getMonth() !== monthIndex ||
-      parsed.getDate() !== day
-    ) {
-      return null;
-    }
-
-    return parsed;
-  }
-
-  private buildRangeDates(from: string, to: string) {
-    const fromDate = this.parseDateInput(from);
-    const toDate = this.parseDateInput(to);
-
-    if (!fromDate || !toDate) {
-      throw new AppError('Rango de fechas inválido', 400);
-    }
-
-    const start = new Date(fromDate);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(toDate);
-    end.setHours(23, 59, 59, 999);
-
-    if (start > end) {
-      throw new AppError('La fecha desde no puede ser mayor a la fecha hasta', 400);
-    }
-
-    return { start, end };
-  }
-
   async getSummaryByRange(businessId: string, from: string, to: string) {
-    const { start, end } = this.buildRangeDates(from, to);
+    const { start, end } = salesHistoryRange(from, to);
     const businessObjectId = new Types.ObjectId(businessId);
 
     const [
@@ -219,9 +177,12 @@ export class CashRegisterService {
       cashInSummary,
       supplierExpenseSummary,
       recentSales,
+      accountEntries,
       recentOpenings,
       recentSupplierPayments,
       closureSessions,
+      historicalCash,
+      recordedClosures,
     ] = await Promise.all([
       Sale.aggregate([
         {
@@ -236,6 +197,8 @@ export class CashRegisterService {
             _id: null,
             salesTotal: { $sum: '$total' },
             salesCount: { $sum: 1 },
+            withoutSessionCount: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$cashRegisterSessionId', null] }, null] }, 1, 0] } },
+            withoutSessionTotal: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$cashRegisterSessionId', null] }, null] }, '$total', 0] } },
           },
         },
       ]),
@@ -248,6 +211,15 @@ export class CashRegisterService {
           },
         },
         { $unwind: '$paymentBreakdown' },
+        { $unionWith: {
+          coll: Sale.collection.name,
+          pipeline: [
+            { $match: { businessId: businessObjectId, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
+            { $unwind: '$accountReceipts' },
+            { $match: { 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
+            { $project: { paymentBreakdown: '$accountReceipts' } },
+          ],
+        } },
         {
           $group: {
             _id: '$paymentBreakdown.method',
@@ -277,7 +249,15 @@ export class CashRegisterService {
       })
         .sort({ createdAt: -1 })
         .limit(50)
-        .select('_id createdAt total paymentMethod ticketNumber'),
+        .select('_id createdAt total initialPayment paymentMethod ticketNumber'),
+      Sale.aggregate([
+        { $match: { businessId: businessObjectId, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
+        { $unwind: '$accountReceipts' },
+        { $match: { 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
+        { $sort: { 'accountReceipts.createdAt': -1 } },
+        { $limit: 50 },
+        { $project: { ticketNumber: 1, receipt: '$accountReceipts' } },
+      ]),
       CashRegisterSession.find({
         businessId: businessObjectId,
         openedAt: { $lte: end },
@@ -312,6 +292,11 @@ export class CashRegisterService {
       })
         .sort({ closedAt: -1, openedAt: -1 })
         .limit(100),
+      summarizeHistoricalCash(businessObjectId, from, to),
+      CashRegisterSession.aggregate([
+        { $match: { businessId: businessObjectId, status: 'closed', closedAt: { $gte: start, $lte: end }, actualCash: { $type: 'number' } } },
+        { $group: { _id: null, amount: { $sum: '$actualCash' }, count: { $sum: 1 } } },
+      ]),
     ]);
 
     const paymentTotals = emptyPaymentTotals();
@@ -341,17 +326,26 @@ export class CashRegisterService {
         supplierPaymentTotals.credit_card +
         supplierPaymentTotals.debit_card,
     );
-    const cashNet = roundAmount(salesTotal - expenseTotal);
-    const incomeTotal = roundAmount(salesTotal + openingTotal);
+    const collections = Object.values(paymentTotals).reduce((sum, amount) => sum + amount, 0);
+    const cashNet = roundAmount(collections - expenseTotal);
+    const incomeTotal = roundAmount(collections + openingTotal);
 
     const incomeEntries = [
-      ...recentSales.map((sale) => ({
+      ...recentSales.filter(sale => sale.initialPayment !== 0).map((sale) => ({
         id: String(sale._id),
         type: 'sale' as const,
         title: `Venta #${sale.ticketNumber ?? String(sale._id).slice(-6).toUpperCase()}`,
         subtitle: String(sale.paymentMethod ?? 'cash'),
-        amount: roundAmount(Number(sale.total ?? 0)),
+        amount: roundAmount(Number(sale.initialPayment ?? sale.total ?? 0)),
         createdAt: sale.createdAt,
+      })),
+      ...accountEntries.map(({ _id, ticketNumber, receipt }) => ({
+        id: 'receipt-' + receipt.reference,
+        type: 'sale' as const,
+        title: `Cobro de venta #${ticketNumber ?? String(_id).slice(-6)}`,
+        subtitle: receipt.method,
+        amount: receipt.amount,
+        createdAt: receipt.createdAt,
       })),
       ...recentOpenings.map((session) => ({
         id: `opening-${String(session._id)}`,
@@ -391,6 +385,13 @@ export class CashRegisterService {
       incomes: incomeEntries,
       expenses: expenseEntries,
       closures,
+      historicalCash,
+      salesWithoutSession: {
+        count: Number(salesSummary[0]?.withoutSessionCount ?? 0),
+        total: roundAmount(salesSummary[0]?.withoutSessionTotal ?? 0),
+      },
+      closedCashTotal: roundAmount((recordedClosures[0]?.amount ?? 0) + historicalCash.closedTotal),
+      closedCashCount: (recordedClosures[0]?.count ?? 0) + historicalCash.closedCount,
     };
   }
 

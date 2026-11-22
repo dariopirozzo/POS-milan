@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   createAfipTestTicket,
-  type AfipTestTicketResponse,
+  diagnoseArca,
   changePassword,
   getSettings,
   type ChangePasswordInput,
@@ -71,7 +71,9 @@ export function useUpdateBusinessSettings() {
 }
 
 export function useCreateAfipTestTicket() {
-  return useMutation<AfipTestTicketResponse>({
-    mutationFn: () => createAfipTestTicket(),
-  });
+  return useMutation({ mutationFn: createAfipTestTicket });
+}
+
+export function useDiagnoseArca() {
+  return useMutation({ mutationFn: diagnoseArca });
 }

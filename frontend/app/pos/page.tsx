@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/layout/app-shell";
 import { ProductSearch } from "@/components/pos/product-search";
 import { Button } from "@/components/ui/button";
+import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Card } from "@/components/ui/card";
 import { LoadingState } from "@/components/ui/spinner";
 import { ApiError, type InvoiceType, type PaymentAllocation, type PaymentMethod } from "@/lib/api";
@@ -347,11 +348,11 @@ export default function PosPage() {
       )}
 
       {receiptPreview ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#102724]/65 p-4 backdrop-blur-sm">
-          <div className="flex h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-white/70 bg-white shadow-[0_36px_90px_-32px_rgba(16,39,36,0.55)]">
-            <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
+        <Modal label="Vista previa de ticket" onClose={closeReceiptPreview}>
+          <ModalPanel className="flex h-full max-w-5xl flex-col overflow-hidden">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] p-3 sm:px-5 sm:py-4">
               <p className="text-sm font-semibold text-[var(--foreground)]">Vista previa de ticket</p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -387,10 +388,10 @@ export default function PosPage() {
               ref={receiptIframeRef}
               title="Vista previa del ticket"
               src={receiptPreview.url}
-              className="h-full w-full border-0"
+              className="min-h-0 w-full flex-1 border-0"
             />
-          </div>
-        </div>
+          </ModalPanel>
+        </Modal>
       ) : null}
     </AppShell>
   );

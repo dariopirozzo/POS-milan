@@ -1,5 +1,5 @@
 import { apiRequest } from "@/lib/api/client";
-import { type Product } from "@/lib/api/types";
+import type { Product, VatTreatment } from "@/lib/api/types";
 import { cacheProductsLocally, getCachedProducts } from "@/lib/offline/sales-queue";
 
 export type CreateProductInput = Omit<Product, "id" | "soldCount">;
@@ -9,12 +9,14 @@ type BackendProduct = {
   _id?: string;
   name?: string;
   barcode?: string | null;
+  alternateBarcodes?: string[];
   price?: number;
   cost?: number;
   stock?: number;
   category?: string | null;
   supplier?: string | null;
   minimumStock?: number;
+  vatTreatment?: VatTreatment | null;
   soldCount?: number;
 };
 
@@ -35,12 +37,14 @@ function mapProduct(product: BackendProduct): Product {
     id: product.id ?? product._id ?? "",
     name: product.name ?? "",
     barcode: product.barcode ?? undefined,
+    alternateBarcodes: product.alternateBarcodes,
     price: Number(product.price ?? 0),
     cost: Number(product.cost ?? 0),
     stock: Number(product.stock ?? 0),
     category: product.category ?? "general",
     supplier: product.supplier ?? "",
     minimumStock: Number(product.minimumStock ?? 0),
+    vatTreatment: product.vatTreatment,
     soldCount: Number(product.soldCount ?? 0),
   };
 }
@@ -55,6 +59,7 @@ function toBackendProductPayload(payload: CreateProductInput) {
     stock: payload.stock,
     supplier: payload.supplier?.trim() || undefined,
     minimumStock: payload.minimumStock ?? 0,
+    vatTreatment: payload.vatTreatment,
   };
 }
 
@@ -92,6 +97,7 @@ export async function getProducts(signal?: AbortSignal) {
     cacheProductsLocally(mapped);
     return mapped;
   } catch (error) {
+    signal?.throwIfAborted();
     const fallback = getCachedProducts();
     if (fallback.length > 0) {
       return fallback;
@@ -99,6 +105,13 @@ export async function getProducts(signal?: AbortSignal) {
 
     throw error;
   }
+}
+
+export function matchesBarcode(product: Pick<BackendProduct, "barcode" | "alternateBarcodes">, code: string) {
+  const normalize = (value: string) => value.trim().replace(/\s+/g, "").toLowerCase();
+  return [product.barcode, ...(product.alternateBarcodes ?? [])].some(
+    (value) => value && normalize(value) === normalize(code),
+  );
 }
 
 export async function getProductByBarcode(barcode: string, signal?: AbortSignal) {
@@ -109,7 +122,7 @@ export async function getProductByBarcode(barcode: string, signal?: AbortSignal)
   );
   const items = Array.isArray(response) ? response : response.items ?? [];
   const match = items.find(
-    (product) => product.barcode?.trim().replace(/\s+/g, "").toLowerCase() === normalized.toLowerCase(),
+    (product) => matchesBarcode(product, normalized),
   );
   return match ? mapProduct(match) : null;
 }
@@ -135,6 +148,7 @@ export async function updateProduct(id: string, payload: Partial<CreateProductIn
       stock: payload.stock,
       supplier: payload.supplier?.trim() || undefined,
       minimumStock: payload.minimumStock,
+      vatTreatment: payload.vatTreatment,
     },
   });
 

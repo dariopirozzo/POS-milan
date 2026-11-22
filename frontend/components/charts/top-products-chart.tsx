@@ -64,7 +64,6 @@ export function TopProductsChart({ labels, values }: TopProductsChartProps) {
               color: "#657773",
               maxRotation: 0,
               minRotation: 0,
-              autoSkip: false,
               font: {
                 size: 11,
               },

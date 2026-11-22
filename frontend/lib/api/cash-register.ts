@@ -71,3 +71,29 @@ export function deleteCashRegisterClosure(id: string) {
     method: "DELETE",
   });
 }
+
+export type HistoricalShift = {
+  historical: true;
+  id: string;
+  number: number;
+  operator: string;
+  openedAt: string;
+  closedAt: string | null;
+  openingCash: number;
+  actualCash: number | null;
+  payments?: { code: string; label: string; amount: number }[];
+};
+
+type NativeShiftRow = Pick<CashRegisterClosure, "id" | "openedAt" | "closedAt" | "openingCash" | "actualCash" | "salesTotal" | "paymentTotals" | "supplierPaymentTotals"> & {
+  historical: false;
+};
+
+export function getCashRegisterHistory(from: string, to: string, page: number, signal?: AbortSignal) {
+  return apiRequest<{ items: (NativeShiftRow | HistoricalShift)[]; total: number }>(
+    "/cash-register/history?" + new URLSearchParams({ from, to, page: String(page) }), { signal },
+  );
+}
+
+export function getHistoricalShift(id: string, signal?: AbortSignal) {
+  return apiRequest<HistoricalShift>("/cash-register/history/" + id.replace(/^turno-/, ""), { signal });
+}

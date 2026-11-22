@@ -21,6 +21,13 @@ export type PaymentAllocation = {
 
 export type FiscalInvoice = {
   provider: 'arca';
+  issuerCuit?: number;
+  issuerName?: string;
+  netAmount?: number;
+  vatAmount?: number;
+  fiscalDate?: string;
+  legend?: string;
+  observations?: Array<{ code?: number; message?: string }>;
   pointOfSale: number;
   voucherType: number;
   voucherNumber: number;

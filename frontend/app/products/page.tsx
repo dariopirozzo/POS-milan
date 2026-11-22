@@ -1,5 +1,7 @@
 "use client";
 
+import { matchesBarcode } from "@/lib/api/products";
+
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Boxes, Filter, PackagePlus, ScanBarcode, Search, TriangleAlert, X } from "lucide-react";
@@ -9,6 +11,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { ProductForm } from "@/components/products/product-form";
 import { ProductTable } from "@/components/products/product-table";
 import { Button } from "@/components/ui/button";
+import { Modal, ModalPanel } from "@/components/ui/modal";
 import {
   Card,
   CardContent,
@@ -162,7 +165,7 @@ export default function ProductsPage() {
     return (
       products.find(
         (product) =>
-          product.barcode && normalizeBarcode(product.barcode) === scannedCode,
+          matchesBarcode(product, scannedCode),
       ) ?? null
     );
   }, [pendingBarcodeScan, products]);
@@ -439,7 +442,7 @@ export default function ProductsPage() {
               </CardContent>
             </Card>
 
-            <ProductTable products={filteredProducts} onDelete={handleDelete} />
+            <ProductTable key={JSON.stringify([search, categoryFilter])} products={filteredProducts} onDelete={handleDelete} />
           </>
         ) : null}
 
@@ -453,8 +456,8 @@ export default function ProductsPage() {
       </div>
 
       {lowStockModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(28,39,39,0.34)] p-4 backdrop-blur-sm sm:items-center">
-          <div className="max-h-[calc(100vh-2rem)] w-full max-w-4xl overflow-hidden rounded-[28px] border border-[var(--border)] bg-[rgba(248,251,248,0.98)] shadow-2xl">
+        <Modal label="Alertas de stock" onClose={() => setLowStockModalOpen(false)}>
+          <ModalPanel className="flex max-w-4xl flex-col overflow-hidden">
             <div className="flex items-start justify-between gap-4 border-b border-[var(--border)] p-4 sm:p-5">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
@@ -475,7 +478,7 @@ export default function ProductsPage() {
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            <div className="max-h-[70vh] overflow-y-auto p-4 sm:p-5">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5">
               <div className="mb-4 flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -534,13 +537,13 @@ export default function ProductsPage() {
                 )}
               </div>
             </div>
-          </div>
-        </div>
+          </ModalPanel>
+        </Modal>
       ) : null}
 
       {scannerModal ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(28,39,39,0.34)] p-4 backdrop-blur-sm sm:items-center">
-          <div className="max-h-[calc(100vh-2rem)] w-full max-w-6xl overflow-y-auto rounded-[34px] border border-[var(--border)] bg-[rgba(248,251,248,0.98)] p-4 shadow-2xl sm:p-6">
+        <Modal label="Producto escaneado" onClose={closeScannerModal}>
+          <ModalPanel className="max-w-6xl p-3 sm:p-6">
             <div className="mb-4 flex items-start justify-between gap-4">
               <div className="flex min-w-0 items-start gap-3">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--eucalyptus-soft)] text-[var(--primary-strong)]">
@@ -578,6 +581,7 @@ export default function ProductsPage() {
                       category: scannerModal.product.category ?? "general",
                       supplier: scannerModal.product.supplier ?? "",
                       minimumStock: scannerModal.product.minimumStock,
+                      vatTreatment: scannerModal.product.vatTreatment,
                     }
                   : buildScannedProduct(scannerModal.barcode)
               }
@@ -607,8 +611,8 @@ export default function ProductsPage() {
                 }
               }}
             />
-          </div>
-        </div>
+          </ModalPanel>
+        </Modal>
       ) : null}
     </AppShell>
   );

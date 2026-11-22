@@ -13,7 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import type { CreateProductInput } from "@/lib/api";
+import type { CreateProductInput, VatTreatment } from "@/lib/api";
 
 type ProductFormProps = {
   onSubmit: (payload: CreateProductInput) => Promise<void>;
@@ -21,6 +21,8 @@ type ProductFormProps = {
   initialValues?: CreateProductInput;
   mode?: "create" | "edit";
 };
+
+const VAT_OPTIONS = [0, 2.5, 5, 10.5, 21, 27] as const;
 
 const INITIAL_VALUES: CreateProductInput = {
   name: "",
@@ -196,6 +198,19 @@ export function ProductForm({
               />
             </div>
 
+            <div className="space-y-2">
+              <Label htmlFor="vat-treatment">IVA del producto</Label>
+              <Select id="vat-treatment" value={values.vatTreatment ?? ""} onChange={(event) => {
+                const value = event.target.value;
+                const treatment = value === "exempt" || value === "untaxed" ? value : value ? Number(value) as VatTreatment : null;
+                handleChange("vatTreatment", treatment);
+              }}>
+                <option value="">Usar tasa general del negocio</option>
+                {VAT_OPTIONS.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}
+                <option value="exempt">Exento</option>
+                <option value="untaxed">No gravado</option>
+              </Select>
+            </div>
             <div className="space-y-2 md:col-span-2">
               <Label htmlFor="supplier">Proveedor</Label>
               <Input

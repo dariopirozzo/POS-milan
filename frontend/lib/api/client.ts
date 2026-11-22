@@ -86,16 +86,6 @@ async function apiRequestInternal<T>(
 
   const authSession = options.auth === false ? null : getStoredAuthSession();
   const timeoutMs = options.timeoutMs ?? 15000;
-  const timeoutController = new AbortController();
-  const externalSignal = options.signal;
-  const signal = externalSignal ?? timeoutController.signal;
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-  if (!externalSignal && timeoutMs > 0) {
-    timeoutId = setTimeout(() => {
-      timeoutController.abort();
-    }, timeoutMs);
-  }
   const isFormData = options.body instanceof FormData;
   const headers = new Headers(options.headers);
   const requestBody: BodyInit | undefined =
@@ -113,58 +103,55 @@ async function apiRequestInternal<T>(
     headers.set("Authorization", `Bearer ${authSession.token}`);
   }
 
-  let response: Response;
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  const cancelRequest = () => controller.abort(externalSignal?.reason);
+  const timeoutReason = new DOMException("Se agotó el tiempo de espera de la solicitud.", "TimeoutError");
+
+  externalSignal?.throwIfAborted();
+  externalSignal?.addEventListener("abort", cancelRequest, { once: true });
+  const timeoutId = timeoutMs > 0 ? setTimeout(() => controller.abort(timeoutReason), timeoutMs) : undefined;
 
   try {
-    response = await fetch(url, {
+    const response = await fetch(url, {
       method: options.method ?? "GET",
       headers,
       body: requestBody,
-      signal,
+      signal: controller.signal,
       cache: "no-store",
       credentials: "include",
     });
+
+    if (response.status === 204) return undefined as T;
+
+    const contentType = response.headers.get("content-type") ?? "";
+    const body = await response.text();
+
+    if (!response.ok) {
+      let errorBody: unknown = body;
+      if (contentType.includes("application/json")) {
+        try {
+          errorBody = JSON.parse(body);
+        } catch {
+          // Keep the original response text if the error body is not valid JSON.
+        }
+      }
+
+      if (options.auth !== false && response.status === 401) {
+        handleExpiredSession();
+      }
+
+      throw new ApiError(getErrorMessage(path, response.status, errorBody), response.status, errorBody);
+    }
+
+    return (contentType.includes("application/json") ? JSON.parse(body) : body) as T;
   } catch (error) {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
+    if (controller.signal.reason === timeoutReason) {
+      throw new Error(timeoutReason.message);
     }
-
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("Network timeout");
-    }
-
     throw error;
   } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener("abort", cancelRequest);
   }
-
-  if (!response.ok) {
-    let errorBody: unknown;
-
-    try {
-      errorBody = await response.json();
-    } catch {
-      errorBody = await response.text();
-    }
-
-    if (options.auth !== false && response.status === 401) {
-      handleExpiredSession();
-    }
-
-    throw new ApiError(getErrorMessage(path, response.status, errorBody), response.status, errorBody);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-
-  if (!contentType.includes("application/json")) {
-    return (await response.text()) as T;
-  }
-
-  return response.json() as Promise<T>;
 }

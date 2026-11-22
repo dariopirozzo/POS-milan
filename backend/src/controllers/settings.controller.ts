@@ -40,6 +40,12 @@ export const updateBusiness = asyncHandler(async (req: Request, res: Response) =
 
 export const createAfipTestTicket = asyncHandler(async (req: Request, res: Response) => {
   const { businessId, userId } = assertUser(req);
-  const result = await settingsService.createAfipTestTicket(userId, businessId);
+  const result = await settingsService.createAfipTestTicket(userId, businessId, req.body.reference);
   res.status(201).json(result);
+});
+
+export const diagnoseArca = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId, userId } = assertUser(req);
+  const result = await settingsService.diagnoseArca(userId, businessId);
+  res.status(200).json(result);
 });

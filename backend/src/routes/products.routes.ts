@@ -7,6 +7,7 @@ import {
   updateProduct,
 } from '../controllers/products.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
+import { VAT_RATES } from '../models/Product';
 import { validate } from '../middlewares/validate.middleware';
 
 const router = Router();
@@ -24,6 +25,11 @@ const listProductsSchema = z.object({
   }),
 });
 
+const vatTreatment = z.union([
+  z.number().refine((rate) => VAT_RATES.some((allowed) => allowed === rate)),
+  z.enum(['exempt', 'untaxed']),
+]).nullable().optional();
+
 const createProductSchema = z.object({
   body: z.object({
     name: z.string().min(2),
@@ -34,6 +40,7 @@ const createProductSchema = z.object({
     price: z.number().min(0),
     stock: z.number().int().min(0),
     minimumStock: z.number().int().min(0),
+    vatTreatment,
   }),
   params: z.object({}),
   query: z.object({}),
@@ -50,6 +57,7 @@ const updateProductSchema = z.object({
       price: z.number().min(0).optional(),
       stock: z.number().int().min(0).optional(),
       minimumStock: z.number().int().min(0).optional(),
+      vatTreatment,
     })
     .refine((data) => Object.keys(data).length > 0, {
       message: 'Enviá al menos un campo para actualizar',

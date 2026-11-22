@@ -1,5 +1,5 @@
 import { ClientSession, FilterQuery, Types } from 'mongoose';
-import { IProduct, Product } from '../models/Product';
+import { IProduct, Product, type VatTreatment } from '../models/Product';
 
 interface ProductPaginationOptions {
   page: number;
@@ -18,6 +18,7 @@ interface CreateProductData {
   price: number;
   stock: number;
   minimumStock: number;
+  vatTreatment?: VatTreatment | null;
 }
 
 interface UpdateProductData {
@@ -29,6 +30,7 @@ interface UpdateProductData {
   price?: number;
   stock?: number;
   minimumStock?: number;
+  vatTreatment?: VatTreatment | null;
 }
 
 export class ProductRepository {
@@ -48,12 +50,13 @@ export class ProductRepository {
       const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
         { name: { $regex: escapedSearch, $options: 'i' } },
+        { alternateBarcodes: { $regex: `^${escapedSearch}$`, $options: 'i' } },
         { barcode: { $regex: `^${escapedSearch}$`, $options: 'i' } },
       ];
     }
 
     const [items, total] = await Promise.all([
-      Product.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Product.find(query).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit),
       Product.countDocuments(query),
     ]);
 

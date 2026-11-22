@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { Boxes, Pencil, Trash2 } from "lucide-react";
 
@@ -17,12 +18,20 @@ import {
 import type { Product } from "@/lib/api";
 import { formatCurrency } from "@/lib/utils";
 
+const PAGE_SIZE = 25;
+
 type ProductTableProps = {
   products: Product[];
   onDelete: (id: string) => void;
 };
 
 export function ProductTable({ products, onDelete }: ProductTableProps) {
+  const [requestedPage, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(products.length / PAGE_SIZE));
+  const page = Math.min(requestedPage, pageCount);
+  const start = (page - 1) * PAGE_SIZE;
+  const visibleProducts = products.slice(start, start + PAGE_SIZE);
+
   const categoryLabel = (category?: string) => {
     switch (category) {
       case "beverages":
@@ -52,7 +61,7 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
         </div>
       </CardHeader>
       <CardContent>
-        <div className="overflow-x-auto rounded-2xl border border-[var(--border)]">
+        <div className="max-w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[var(--border)]">
           <Table>
             <TableHeader>
               <TableRow>
@@ -66,7 +75,7 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {products.length ? products.map((product) => {
+              {visibleProducts.length ? visibleProducts.map((product) => {
                 const margin =
                   product.price > 0 ? ((product.price - product.cost) / product.price) * 100 : 0;
                 const lowStock = product.stock < (product.minimumStock ?? 10);
@@ -127,6 +136,17 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
             </TableBody>
           </Table>
         </div>
+        {pageCount > 1 && (
+          <nav aria-label="Páginas de productos" className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <span aria-live="polite" className="text-sm text-[var(--muted)]">
+              Página {page} de {pageCount} · {start + 1}–{start + visibleProducts.length} de {products.length}
+            </span>
+            <div className="flex gap-2">
+              <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Anterior</Button>
+              <Button variant="outline" disabled={page === pageCount} onClick={() => setPage(page + 1)}>Siguiente</Button>
+            </div>
+          </nav>
+        )}
       </CardContent>
     </Card>
   );

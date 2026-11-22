@@ -15,11 +15,15 @@ function cleanCustomerPayload(payload: CreateCustomerInput) {
     conditionIvaReceptorId: payload.conditionIvaReceptorId ?? 5,
     address: payload.address?.trim() || undefined,
     notes: payload.notes?.trim() || undefined,
+    profile: payload.profile,
   };
 }
 
-function cleanPartialCustomerPayload(payload: Partial<CreateCustomerInput>) {
+export type UpdateCustomerInput = Partial<CreateCustomerInput> & { inactive?: boolean };
+
+function cleanPartialCustomerPayload(payload: UpdateCustomerInput) {
   return {
+    ...("inactive" in payload ? { inactive: payload.inactive } : {}),
     ...("name" in payload ? { name: payload.name?.trim() ?? "" } : {}),
     ...("email" in payload ? { email: payload.email?.trim() ?? "" } : {}),
     ...("phone" in payload ? { phone: payload.phone?.trim() ?? "" } : {}),
@@ -29,6 +33,7 @@ function cleanPartialCustomerPayload(payload: Partial<CreateCustomerInput>) {
       ? { conditionIvaReceptorId: payload.conditionIvaReceptorId }
       : {}),
     ...("address" in payload ? { address: payload.address?.trim() ?? "" } : {}),
+    ...("profile" in payload ? { profile: payload.profile } : {}),
     ...("notes" in payload ? { notes: payload.notes?.trim() ?? "" } : {}),
   };
 }
@@ -44,6 +49,11 @@ function mapCustomer(customer: BackendCustomer): Customer {
     conditionIvaReceptorId: customer.conditionIvaReceptorId ?? 5,
     address: customer.address ?? "",
     notes: customer.notes ?? "",
+    profile: customer.profile,
+    createdByName: customer.createdByName,
+    dsiId: customer.dsiId ?? null,
+    dsiArchivedAt: customer.dsiArchivedAt ?? null,
+    inactive: customer.inactive ?? Boolean(customer.dsiArchivedAt),
     purchasesCount: Number(customer.purchasesCount ?? 0),
     invoiceACount: Number(customer.invoiceACount ?? 0),
     totalSpent: Number(customer.totalSpent ?? 0),
@@ -53,13 +63,14 @@ function mapCustomer(customer: BackendCustomer): Customer {
   };
 }
 
-export async function getCustomers(search?: string, signal?: AbortSignal) {
+export async function getCustomers(search?: string, signal?: AbortSignal, includeArchived = false) {
   const params = new URLSearchParams();
 
   if (search?.trim()) {
     params.set("search", search.trim());
   }
 
+  if (includeArchived) params.set("includeArchived", "true");
   const query = params.toString();
   const response = await apiRequest<BackendCustomer[]>(`/customers${query ? `?${query}` : ""}`, {
     signal,
@@ -77,7 +88,7 @@ export async function createCustomer(payload: CreateCustomerInput) {
   return mapCustomer(response);
 }
 
-export async function updateCustomer(id: string, payload: Partial<CreateCustomerInput>) {
+export async function updateCustomer(id: string, payload: UpdateCustomerInput) {
   const response = await apiRequest<BackendCustomer>(`/customers/${id}`, {
     method: "PUT",
     body: cleanPartialCustomerPayload(payload),
@@ -86,8 +97,6 @@ export async function updateCustomer(id: string, payload: Partial<CreateCustomer
   return mapCustomer(response);
 }
 
-export function deleteCustomer(id: string) {
-  return apiRequest<void>(`/customers/${id}`, {
-    method: "DELETE",
-  });
+export function deactivateCustomer(id: string) {
+  return apiRequest<void>(`/customers/${id}`, { method: "DELETE" });
 }

@@ -32,8 +32,6 @@ type TopNavbarProps = {
   badgeTooltip?: string;
 };
 
-const HEADER_BACKGROUND = "bg-[image:var(--milan-header)]";
-
 const HEADER_BADGES: Record<Exclude<AppHeaderVariant, "default">, string> = {
   sale: "border-transparent bg-[var(--cream)] text-[var(--primary-strong)]",
   products: "border-transparent bg-[var(--whole-wheat)] text-[var(--primary-strong)]",
@@ -51,7 +49,6 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
   const offlineQueue = useOfflineQueueStatus();
   const router = useRouter();
   const isSyncingOfflineSales = !isOffline && (offlineQueue.data?.pendingCount ?? 0) > 0;
-  const isColorHeader = variant !== "default";
 
   const completeLogout = () => {
     clearStoredAuthSession();
@@ -149,28 +146,19 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
   };
 
   return (
-    <header className="sticky top-0 z-20 px-4 pt-4 lg:px-1 lg:pt-0">
+    <header className="relative z-20 px-4 pt-4 lg:sticky lg:top-0 lg:px-1 lg:pt-0">
       <div
         className={cn(
-          "relative overflow-visible rounded-3xl p-4 shadow-[var(--shadow-lg)] backdrop-blur-xl md:px-5",
-          isColorHeader
-            ? cn("border border-white/20 ring-1 ring-white/15", HEADER_BACKGROUND)
-            : "border border-white/80 bg-white/88 ring-1 ring-[var(--border)]/70",
+          "relative rounded-3xl border border-[var(--border)] bg-white p-3 sm:p-4 shadow-[var(--shadow-sm)] md:px-5",
+          variant !== "default" && "border-l-4 border-l-[var(--primary-strong)]",
         )}
       >
-        {isColorHeader ? (
-          <>
-            <div className="pointer-events-none absolute -right-10 -top-24 h-64 w-64 rounded-full border-[46px] border-white/10" />
-            <div className="pointer-events-none absolute bottom-0 left-[48%] h-28 w-28 translate-y-20 rounded-full bg-white/10" />
-          </>
-        ) : null}
-
         <div className="relative flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             <Button
               variant="outline"
               size="icon"
-              className={cn("lg:hidden", isColorHeader && "border-white/30 bg-white/95")}
+              className="lg:hidden"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="Abrir navegación"
             >
@@ -179,19 +167,14 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
 
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-3">
-                <h1
-                  className={cn(
-                    "truncate text-2xl font-semibold tracking-tight",
-                    isColorHeader ? "text-white" : "text-[var(--foreground)]",
-                  )}
-                >
+                <h1 className="truncate text-2xl font-bold tracking-tight text-[var(--foreground)]">
                   {title}
                 </h1>
                 {badge ? (
                   <Tooltip content={badgeTooltip ?? `Indicador de ${title.toLowerCase()}: ${badge}`}>
                     <span className={cn(
-                      "inline-flex items-center rounded-full border px-3 py-1 text-xs font-bold shadow-[0_10px_24px_-14px_rgba(38,43,62,0.7)]",
-                      isColorHeader ? HEADER_BADGES[variant] : "border-[var(--border)] bg-white text-[var(--secondary)]",
+                      "inline-flex items-center rounded-full border px-3 py-1 text-xs font-bold",
+                      variant === "default" ? "border-[var(--border)] bg-white text-[var(--secondary)]" : HEADER_BADGES[variant],
                     )}>
                       {badge}
                     </span>
@@ -199,14 +182,14 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
                 ) : null}
               </div>
               {subtitle ? (
-                <p className={cn("mt-1 line-clamp-2 text-sm", isColorHeader ? "text-white/80" : "text-[var(--muted)]")}>
+                <p className="mt-1 line-clamp-2 text-sm text-[var(--muted)]">
                   {subtitle}
                 </p>
               ) : null}
             </div>
           </div>
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end sm:gap-3">
             {isSyncingOfflineSales ? (
               <Tooltip content="Hay ventas guardadas localmente que se están enviando al servidor."><span className="inline-flex items-center gap-2 rounded-full border border-[var(--eucalyptus)] bg-[var(--eucalyptus-soft)] px-3 py-1 text-xs font-medium text-[var(--primary-strong)]">
                 <span className="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" />
@@ -221,10 +204,7 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
             <NotificationsMenu />
 
             {session ? (
-              <div className={cn(
-                "flex min-w-0 items-center gap-3 rounded-2xl border px-2.5 py-2 shadow-[var(--shadow-sm)]",
-                isColorHeader ? "border-white/30 bg-white/95" : "border-[var(--border)] bg-white/85",
-              )}>
+              <div className="flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--border)] bg-white px-2.5 py-2">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-sm font-bold text-[var(--primary-strong)]">
                   {initials}
                 </div>

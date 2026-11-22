@@ -1,4 +1,5 @@
 import { Schema, model, Document, Types } from 'mongoose';
+import { profileTextFields, profileNumberFields, type CustomerProfile } from '../utils/customer-profile';
 
 export interface ICustomer extends Document {
   businessId: Types.ObjectId;
@@ -10,9 +11,31 @@ export interface ICustomer extends Document {
   conditionIvaReceptorId?: number;
   address?: string;
   notes?: string;
+  profile?: CustomerProfile;
+  createdByName?: string;
+  inactive?: boolean;
+  deletedAt?: Date;
+  salesRevision?: number;
+  dsiId?: number;
+  dsiArchivedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const profileSchema = new Schema<CustomerProfile>({
+  ...Object.fromEntries(profileTextFields.map(key => [key, { type: String, trim: true }])),
+  ...Object.fromEntries(profileNumberFields.map(key => [key, { type: Number, min: 0 }])),
+}, { _id: false });
+
+export const activeCustomerFilter = {
+  $nor: [
+    { inactive: true },
+    { inactive: { $exists: false }, $or: [
+      { dsiArchivedAt: { $type: 'date' } },
+      { deletedAt: { $type: 'date' } },
+    ] },
+  ],
+};
 
 const customerSchema = new Schema<ICustomer>(
   {
@@ -25,6 +48,13 @@ const customerSchema = new Schema<ICustomer>(
     conditionIvaReceptorId: { type: Number, min: 1, default: 5 },
     address: { type: String, trim: true },
     notes: { type: String, trim: true },
+    profile: profileSchema,
+    createdByName: String,
+    inactive: Boolean,
+    deletedAt: Date,
+    salesRevision: Number,
+    dsiId: Number,
+    dsiArchivedAt: Date,
   },
   {
     timestamps: true,

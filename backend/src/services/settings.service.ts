@@ -1,9 +1,9 @@
 import { Business } from '../models/Business';
 import { User } from '../models/User';
 import { AppError } from '../utils/appError';
-import { decryptString, encryptString } from '../utils/crypto';
 import { comparePassword, hashPassword } from '../utils/hash';
 import { afipBillingService } from './afip-billing.service';
+import { getArcaEnvironment } from './arca-client';
 
 function formatArcaCuil(value?: string | null) {
   const digits = String(value ?? '')
@@ -34,12 +34,9 @@ function sanitizeSettings(input: {
     name: string;
     address: string;
     taxRate?: number;
-      arcaCuil?: string;
-      arcaTokenEncrypted?: string;
-      arcaToken?: string;
-      arcaTokenUpdatedAt?: Date;
-      createdAt: Date;
-      updatedAt: Date;
+    arcaCuil?: string;
+    createdAt: Date;
+    updatedAt: Date;
   };
 }) {
   return {
@@ -56,11 +53,7 @@ function sanitizeSettings(input: {
       address: input.business.address,
       taxRate: Number(input.business.taxRate ?? 21),
       arcaCuil: formatArcaCuil(input.business.arcaCuil),
-      arcaToken:
-        input.business.arcaToken ??
-        (input.business.arcaTokenEncrypted ? decryptString(input.business.arcaTokenEncrypted) : ''),
-      hasArcaToken: Boolean(input.business.arcaTokenEncrypted),
-      arcaTokenUpdatedAt: input.business.arcaTokenUpdatedAt ?? null,
+      arcaEnvironment: getArcaEnvironment(),
       createdAt: input.business.createdAt,
       updatedAt: input.business.updatedAt,
     },
@@ -133,30 +126,27 @@ export class SettingsService {
     input: {
       taxRate?: number;
       arcaCuil?: string;
-      arcaToken?: string;
     }
   ) {
     const { user, business } = await loadSettingsContext(userId, businessId);
 
     if (typeof input.taxRate === 'number') business.taxRate = input.taxRate;
     if (typeof input.arcaCuil === 'string') business.arcaCuil = formatArcaCuil(input.arcaCuil);
-    if (typeof input.arcaToken === 'string' && input.arcaToken.trim()) {
-      business.arcaTokenEncrypted = encryptString(input.arcaToken.trim());
-      business.arcaTokenUpdatedAt = new Date();
-    }
 
     await business.save();
 
     return sanitizeSettings({ user, business });
   }
 
-  async createAfipTestTicket(userId: string, businessId: string) {
-    const { user, business } = await loadSettingsContext(userId, businessId);
+  async diagnoseArca(userId: string, businessId: string) {
+    const { business } = await loadSettingsContext(userId, businessId);
+    return afipBillingService.diagnose(business);
+  }
 
-    return afipBillingService.createTestFiscalTicket({
-      business,
-      requestedBy: user.name,
-    });
+  async createAfipTestTicket(userId: string, businessId: string, reference: string) {
+    const { user, business } = await loadSettingsContext(userId, businessId);
+    if (user.role !== 'admin') throw new AppError('Solo un administrador puede emitir un ticket de prueba', 403);
+    return afipBillingService.createTestFiscalTicket(business, reference);
   }
 }
 

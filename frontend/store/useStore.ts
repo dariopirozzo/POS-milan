@@ -18,6 +18,7 @@ type PendingBarcodeScan = {
 type AppState = {
   cart: CartItem[];
   mobileSidebarOpen: boolean;
+  suppressGlobalScanner: boolean;
   pendingBarcodeScan: PendingBarcodeScan | null;
   addToCart: (product: Product) => void;
   removeFromCart: (productId: string) => void;
@@ -27,6 +28,7 @@ type AppState = {
   cartTotal: () => number;
   cartCount: () => number;
   setMobileSidebarOpen: (open: boolean) => void;
+  setSuppressGlobalScanner: (suppress: boolean) => void;
   queuePendingBarcodeScan: (code: string) => void;
   clearPendingBarcodeScan: (id?: string) => void;
 };
@@ -34,6 +36,7 @@ type AppState = {
 export const useStore = create<AppState>((set, get) => ({
   cart: [],
   mobileSidebarOpen: false,
+  suppressGlobalScanner: false,
   pendingBarcodeScan: null,
 
   addToCart: (product) => {
@@ -92,6 +95,8 @@ export const useStore = create<AppState>((set, get) => ({
   cartCount: () => get().cart.reduce((acc, item) => acc + item.quantity, 0),
 
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
+
+  setSuppressGlobalScanner: (suppress) => set({ suppressGlobalScanner: suppress }),
 
   queuePendingBarcodeScan: (code) =>
     set({

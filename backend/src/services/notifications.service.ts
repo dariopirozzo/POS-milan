@@ -152,26 +152,7 @@ export class NotificationsService {
     const settingsChanges: SettingsChangeNotificationInternal[] = [];
     const businessUpdatedAt = new Date(business.updatedAt);
     const businessCreatedAt = new Date(business.createdAt);
-    const tokenUpdatedAt = business.arcaTokenUpdatedAt ? new Date(business.arcaTokenUpdatedAt) : null;
-    const tokenUpdateMatchesBusinessUpdate =
-      tokenUpdatedAt && Math.abs(tokenUpdatedAt.getTime() - businessUpdatedAt.getTime()) <= 60_000;
-
-    if (tokenUpdatedAt) {
-      settingsChanges.push({
-        id: buildId('settings-token', String(business._id)),
-        type: 'settings_change' as const,
-        severity: 'info' as const,
-        title: 'Token de ARCA actualizado',
-        body: 'Se actualizó el token usado para emitir comprobantes fiscales desde la app.',
-        createdAt: tokenUpdatedAt,
-        sourceUpdatedAt: tokenUpdatedAt,
-      });
-    }
-
-    if (
-      isMeaningfullyAfter(businessUpdatedAt, businessCreatedAt) &&
-      !tokenUpdateMatchesBusinessUpdate
-    ) {
+    if (isMeaningfullyAfter(businessUpdatedAt, businessCreatedAt)) {
       settingsChanges.push({
         id: buildId('settings-business', String(business._id)),
         type: 'settings_change' as const,
@@ -339,29 +320,10 @@ export class NotificationsService {
         $expr: { $lte: ['$stock', '$minimumStock'] },
       }).select('updatedAt');
       sourceUpdatedAt = product?.updatedAt ?? null;
-    } else if (
-      notificationId === buildId('settings-token', businessId) ||
-      notificationId === buildId('settings-business', businessId)
-    ) {
-      const business = await Business.findById(businessId).select(
-        'createdAt updatedAt arcaTokenUpdatedAt',
-      );
-
-      if (business) {
-        const businessUpdatedAt = new Date(business.updatedAt);
-        const businessCreatedAt = new Date(business.createdAt);
-        const tokenUpdatedAt = business.arcaTokenUpdatedAt ? new Date(business.arcaTokenUpdatedAt) : null;
-        const tokenUpdateMatchesBusinessUpdate =
-          tokenUpdatedAt && Math.abs(tokenUpdatedAt.getTime() - businessUpdatedAt.getTime()) <= 60_000;
-
-        if (notificationId === buildId('settings-token', businessId)) {
-          sourceUpdatedAt = tokenUpdatedAt;
-        } else if (
-          isMeaningfullyAfter(businessUpdatedAt, businessCreatedAt) &&
-          !tokenUpdateMatchesBusinessUpdate
-        ) {
-          sourceUpdatedAt = businessUpdatedAt;
-        }
+    } else if (notificationId === buildId('settings-business', businessId)) {
+      const business = await Business.findById(businessId).select('createdAt updatedAt');
+      if (business && isMeaningfullyAfter(new Date(business.updatedAt), new Date(business.createdAt))) {
+        sourceUpdatedAt = new Date(business.updatedAt);
       }
     } else if (notificationId.startsWith('system:')) {
       const systemNotificationId = notificationId.slice('system:'.length);

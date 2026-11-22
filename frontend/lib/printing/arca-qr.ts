@@ -27,8 +27,8 @@ function toBase64(value: string) {
 }
 
 export function buildArcaQrUrl(input: BuildArcaQrInput) {
-  const cuit = normalizeCuit(input.businessCuil);
   const fiscalInvoice = input.fiscalInvoice;
+  const cuit = fiscalInvoice?.issuerCuit ?? normalizeCuit(input.businessCuil);
 
   if (!cuit || !fiscalInvoice) {
     return null;
@@ -36,7 +36,7 @@ export function buildArcaQrUrl(input: BuildArcaQrInput) {
 
   const payload = {
     ver: 1,
-    fecha: input.createdAt.slice(0, 10),
+    fecha: fiscalInvoice.fiscalDate ?? input.createdAt.slice(0, 10),
     cuit,
     ptoVta: fiscalInvoice.pointOfSale,
     tipoCmp: fiscalInvoice.voucherType,

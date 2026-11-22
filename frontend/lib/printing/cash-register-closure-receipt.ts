@@ -1,329 +1,173 @@
 "use client";
 
 import { jsPDF } from "jspdf";
+import type { CashRegisterClosure } from "@/lib/api/types";
+import type { HistoricalShift } from "@/lib/api/cash-register";
 
-import type { CashRegisterClosure } from "@/lib/api";
+export type CashRegisterTicket = CashRegisterClosure | HistoricalShift;
 
-const PAYMENT_LABELS = {
-  cash: "EFECTIVO",
-  transfer: "TRANSFERENCIA",
-  credit_card: "TARJETA CREDITO",
-  debit_card: "TARJETA DEBITO",
-} as const;
+const brand = "Milan";
+const width = 80;
+const margin = 4;
+const contentWidth = width - 2 * margin;
+const amounts = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dateTime = new Intl.DateTimeFormat("es-AR", {
+  timeZone: "America/Argentina/Buenos_Aires",
+  day: "2-digit", month: "2-digit", year: "numeric",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
 
-const RECEIPT_PAPER_WIDTH_MM = 80;
-const RECEIPT_MARGIN_MM = 4;
-const RECEIPT_CONTENT_WIDTH_MM = RECEIPT_PAPER_WIDTH_MM - RECEIPT_MARGIN_MM * 2;
-const RECEIPT_RIGHT_EDGE_MM = RECEIPT_PAPER_WIDTH_MM - RECEIPT_MARGIN_MM;
-const RECEIPT_CENTER_X_MM = RECEIPT_PAPER_WIDTH_MM / 2;
+const paymentLabels = {
+  cash: "Efectivo", transfer: "Transferencia", credit_card: "Tarjeta de crédito", debit_card: "Débito",
+};
+
+type Row = [label: string, value: string];
+type Section = { title?: string; rows: Row[] };
+
+export function isHistoricalCashTicket(closure: CashRegisterTicket): closure is HistoricalShift {
+  return "historical" in closure && closure.historical;
+}
+
+export function cashRegisterTicketCode(closure: CashRegisterTicket) {
+  return isHistoricalCashTicket(closure) ? String(closure.number) : closure.id.slice(-8).toUpperCase();
+}
 
 function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+  return value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
 }
 
-function roundAmount(value: number, decimals = 2) {
-  return Number(value.toFixed(decimals));
+function amount(value: number | null | undefined) {
+  return value == null ? "Sin dato" : amounts.format(value);
 }
 
-function formatTicketAmount(value: number) {
-  return new Intl.NumberFormat("es-AR", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(roundAmount(value));
+function paymentRows(totals: CashRegisterClosure["paymentTotals"]): Row[] {
+  return Object.entries(paymentLabels).map(([key, label]) => [label, amount(totals[key as keyof typeof totals])]);
 }
 
-function formatDate(value: string | null) {
-  if (!value) {
-    return "-";
+export function cashRegisterTicketPayments(closure: CashRegisterTicket) {
+  if (isHistoricalCashTicket(closure)) return closure.payments ?? [];
+  return Object.entries(paymentLabels).map(([code, label]) => ({
+    code, label, amount: closure.paymentTotals[code as keyof typeof closure.paymentTotals] ?? 0,
+  }));
+}
+
+export function cashRegisterPaymentNote(closure: CashRegisterTicket) {
+  if (!isHistoricalCashTicket(closure)) return null;
+  return closure.closedAt ? "Cobros asociados por operador y horario." : "Cobros asociados por operador y horario. Turno sin cierre.";
+}
+
+function buildTicket(closure: CashRegisterTicket) {
+  const historical = isHistoricalCashTicket(closure);
+  const title = closure.closedAt ? "Cierre de caja" : "Apertura de caja";
+  const code = cashRegisterTicketCode(closure);
+  const shiftRows: Row[] = [
+    ["Apertura", dateTime.format(new Date(closure.openedAt))],
+    ["Cierre", closure.closedAt ? dateTime.format(new Date(closure.closedAt)) : "Sin cierre registrado"],
+  ];
+  const totals: Section = { rows: [["Apertura de caja", amount(closure.openingCash)]] };
+  if (closure.closedAt) totals.rows.push(["Importe registrado al cierre", amount(closure.actualCash)]);
+
+  const payments = cashRegisterTicketPayments(closure);
+  const paymentSection: Section = {
+    title: "Totales por medio de pago",
+    rows: payments.length ? payments.map(payment => [payment.label, amount(payment.amount)]) : [["Cobros", "Sin registros asociados"]],
+  };
+
+  if (historical) {
+    const note = cashRegisterPaymentNote(closure);
+    if (note) paymentSection.rows.push(["Fuente", note]);
+    shiftRows.push(["Operador", closure.operator || "Sin dato"]);
+    return { title, code, sections: [{ rows: shiftRows }, totals, paymentSection] };
   }
 
-  return new Intl.DateTimeFormat("es-AR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  }).format(new Date(value));
+  shiftRows.push(["Abierta por", closure.openedBy?.name ?? "Sin dato"], ["Cerrada por", closure.closedBy?.name ?? "Sin dato"]);
+  totals.rows.splice(0, 0, ["Transacciones", String(closure.salesCount)], ["Total vendido", amount(closure.salesTotal)]);
+  if (closure.closedAt) totals.rows.push(["Efectivo esperado", amount(closure.expectedCash)], ["Diferencia de efectivo", amount(closure.difference)]);
+  return {
+    title, code, sections: [
+      { rows: shiftRows },
+      totals,
+      paymentSection,
+      { title: "Egresos proveedores", rows: paymentRows(closure.supplierPaymentTotals) },
+    ] satisfies Section[],
+  };
 }
 
-function formatTime(value: string | null) {
-  if (!value) {
-    return "-";
+function layoutPdf(closure: CashRegisterTicket) {
+  const { title, code, sections } = buildTicket(closure);
+  const measure = new jsPDF({ unit: "mm" });
+  measure.setFont("courier", "bold");
+  const lines: { text: string; x: number; y: number; size: number; align: "left" | "center" | "right" }[] = [];
+  const dividers: number[] = [];
+  let y = 8;
+  const center = (text: string, size: number) => {
+    lines.push({ text, x: width / 2, y, size, align: "center" });
+    y += size >= 12 ? 6 : 4.5;
+  };
+  center(brand, 16);
+  center(title.toUpperCase(), 11);
+  center(`Sesión #${code}`, 9);
+
+  for (const section of sections) {
+    dividers.push(y - 2);
+    y += 3;
+    if (section.title) center(section.title.toUpperCase(), 9);
+    measure.setFontSize(8);
+    for (const [label, value] of section.rows) {
+      const left = measure.splitTextToSize(label, 33) as string[];
+      const right = measure.splitTextToSize(value, 35) as string[];
+      const count = Math.max(left.length, right.length);
+      left.forEach((text, i) => lines.push({ text, x: margin, y: y + i * 4, size: 8, align: "left" }));
+      right.forEach((text, i) => lines.push({ text, x: width - margin, y: y + i * 4, size: 8, align: "right" }));
+      y += count * 4;
+    }
+    y += 2;
   }
-
-  return new Intl.DateTimeFormat("es-AR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(new Date(value));
+  dividers.push(y - 2);
+  y += 3;
+  center(brand, 12);
+  return { lines, dividers, height: Math.max(81, Math.ceil(y + 3)) };
 }
 
-function formatSessionCode(sessionId: string) {
-  return sessionId.slice(-8).toUpperCase();
-}
-
-function detailRow(label: string, value: string) {
-  return `
-    <div class="row">
-      <span class="label">${escapeHtml(label)}</span>
-      <span class="value">${escapeHtml(value)}</span>
-    </div>`;
-}
-
-function sumPaymentTotals(totals: Record<string, number> | null | undefined) {
-  return Object.values(totals ?? {}).reduce((sum, value) => sum + Number(value ?? 0), 0);
-}
-
-export function buildCashRegisterClosureReceiptHtml(closure: CashRegisterClosure) {
-  const paymentRows = Object.entries(closure.paymentTotals)
-    .map(([method, amount]) =>
-      detailRow(PAYMENT_LABELS[method as keyof typeof PAYMENT_LABELS], formatTicketAmount(Number(amount))),
-    )
-    .join("");
-  const expenseRows = Object.entries(closure.supplierPaymentTotals ?? {})
-    .map(([method, amount]) =>
-      detailRow(PAYMENT_LABELS[method as keyof typeof PAYMENT_LABELS], formatTicketAmount(Number(amount))),
-    )
-    .join("");
-  const supplierExpensesTotal = sumPaymentTotals(closure.supplierPaymentTotals);
-  const cashAtClose = closure.openingCash - supplierExpensesTotal;
-  const totalCash = closure.salesTotal + cashAtClose;
-
+export function buildCashRegisterClosureReceiptHtml(closure: CashRegisterTicket) {
+  const { title, code, sections } = buildTicket(closure);
+  const { height } = layoutPdf(closure);
   return `<!doctype html>
-<html lang="es">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Cierre ${escapeHtml(formatSessionCode(closure.id))}</title>
-    <style>
-      :root { color-scheme: light; }
-      * { box-sizing: border-box; }
-      html, body {
-        margin: 0;
-        padding: 0;
-        background: #fff;
-        color: #111;
-        font-family: "Courier New", Courier, monospace;
-        font-weight: 700;
-      }
-      body { text-transform: uppercase; }
-      .ticket {
-        width: ${RECEIPT_PAPER_WIDTH_MM}mm;
-        margin: 0 auto;
-        padding: 5mm ${RECEIPT_MARGIN_MM}mm 6mm;
-        font-size: 11px;
-        line-height: 1.24;
-      }
-      .center {
-        text-align: center;
-      }
-      .store-name {
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-      }
-      .title {
-        margin-top: 2px;
-        font-size: 13px;
-        font-weight: 700;
-      }
-      .line {
-        margin: 1px 0;
-      }
-      .separator {
-        border-top: 1px dashed #111;
-        margin: 6px 0;
-      }
-      .row {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 8px;
-        margin: 2px 0;
-      }
-      .label {
-        flex: 1 1 auto;
-        min-width: 0;
-      }
-      .value {
-        flex: 0 0 auto;
-        max-width: 34mm;
-        text-align: right;
-        white-space: pre-wrap;
-        word-break: break-word;
-      }
-      .strong {
-        font-weight: 700;
-      }
-      .section-title {
-        font-weight: 700;
-        margin-bottom: 4px;
-      }
-      .total-row {
-        font-size: 14px;
-        font-weight: 700;
-      }
-      @page {
-        size: ${RECEIPT_PAPER_WIDTH_MM}mm auto;
-        margin: 0;
-      }
-      @media print {
-        html, body {
-          width: ${RECEIPT_PAPER_WIDTH_MM}mm;
-        }
-        .ticket {
-          width: ${RECEIPT_PAPER_WIDTH_MM}mm;
-          padding-top: 5mm;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <main class="ticket">
-      <div class="center store-name">Milan</div>
-      <div class="center title">CIERRE DE CAJA</div>
-      <div class="center line">SESION ${escapeHtml(formatSessionCode(closure.id))}</div>
-      <div class="center line">FECHA ${escapeHtml(formatDate(closure.closedAt))} HORA ${escapeHtml(formatTime(closure.closedAt))}</div>
-
-      <div class="separator"></div>
-
-      ${detailRow("ABIERTA", `${formatDate(closure.openedAt)} ${formatTime(closure.openedAt)}`)}
-      ${detailRow("CERRADA", `${formatDate(closure.closedAt)} ${formatTime(closure.closedAt)}`)}
-      ${detailRow("ABIERTA POR", closure.openedBy?.name?.toUpperCase() ?? "-")}
-      ${detailRow("CERRADA POR", closure.closedBy?.name?.toUpperCase() ?? "-")}
-
-      <div class="separator"></div>
-
-      ${detailRow("TRANSACCIONES", String(closure.salesCount))}
-      ${detailRow("VENTAS", formatTicketAmount(closure.salesTotal))}
-      ${detailRow("CAJA INICIAL", formatTicketAmount(closure.openingCash))}
-
-      <div class="separator"></div>
-
-      <div class="section-title">MEDIOS DE PAGO</div>
-      ${paymentRows}
-
-      <div class="separator"></div>
-      <div class="section-title">EGRESOS PROVEEDORES</div>
-      ${expenseRows}
-
-      <div class="separator"></div>
-      ${detailRow("CAJA AL CIERRE", formatTicketAmount(cashAtClose))}
-      <div class="row total-row">
-        <span class="label">TOTAL</span>
-        <span class="value">${escapeHtml(formatTicketAmount(totalCash))}</span>
-      </div>
-    </main>
-  </body>
-</html>`;
+<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title} ${escapeHtml(code)}</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#fff; color:#111; font: bold 8pt/1.3 "Courier New",monospace; }
+  main { width:80mm; max-width:100%; padding:5mm 4mm; margin:auto; }
+  header, footer, h3 { text-align:center; }
+  h1, h2, h3, p { margin:0 0 1mm; }
+  h1 { font-size:16pt; }
+  h2 { font-size:11pt; text-transform:uppercase; }
+  h3 { font-size:9pt; text-transform:uppercase; }
+  section, footer { border-top:1px dashed #111; margin-top:2mm; padding-top:2mm; }
+  .row { display:grid; grid-template-columns:minmax(0,33fr) minmax(0,35fr); gap:2mm; margin-bottom:1mm; overflow-wrap:anywhere; }
+  .value { text-align:right; }
+  footer { font-size:12pt; }
+  @page { size:80mm ${height}mm; margin:0; }
+  @media print { main { max-width:none; margin:0; } }
+</style></head>
+<body><main aria-label="Ticket de caja">
+<header><h1>${brand}</h1><h2>${title}</h2><p>Sesión #${escapeHtml(code)}</p></header>
+${sections.map(section => `<section>${section.title ? `<h3>${section.title}</h3>` : ""}${section.rows.map(([label, value]) =>
+  `<div class="row"><span>${escapeHtml(label)}</span><span class="value">${escapeHtml(value)}</span></div>`).join("")}</section>`).join("")}
+<footer>${brand}</footer>
+</main></body></html>`;
 }
 
-export function downloadCashRegisterClosureReceiptPdf(closure: CashRegisterClosure) {
-  const estimatedHeight = 120 + Object.keys(closure.paymentTotals).length * 6;
-  const doc = new jsPDF({ unit: "mm", format: [RECEIPT_PAPER_WIDTH_MM, estimatedHeight] });
-  let y = 6;
-
-  const centerLine = (text: string, size = 9, bold = false) => {
-    doc.setFont("courier", bold ? "bold" : "normal");
-    doc.setFontSize(size);
-    const lines = doc.splitTextToSize(text, RECEIPT_CONTENT_WIDTH_MM);
-    lines.forEach((line: string) => {
-      doc.text(line, RECEIPT_CENTER_X_MM, y, { align: "center" });
-      y += size >= 11 ? 4.8 : 4.2;
-    });
-  };
-
-  const twoCol = (left: string, right: string, size = 8, bold = false) => {
-    doc.setFont("courier", bold ? "bold" : "normal");
-    doc.setFontSize(size);
-    const leftLines = doc.splitTextToSize(left, RECEIPT_CONTENT_WIDTH_MM - 28);
-    leftLines.forEach((line: string, index: number) => {
-      doc.text(line, RECEIPT_MARGIN_MM, y);
-      if (index === 0) {
-        doc.text(right, RECEIPT_RIGHT_EDGE_MM, y, { align: "right" });
-      }
-      y += 4;
-    });
-  };
-
-  const separator = () => {
-    doc.line(RECEIPT_MARGIN_MM, y, RECEIPT_RIGHT_EDGE_MM, y);
-    y += 4;
-  };
-
-  centerLine("Milan", 14, true);
-  centerLine("CIERRE DE CAJA", 10, true);
-  centerLine(`SESION ${formatSessionCode(closure.id)}`, 8);
-  centerLine(`FECHA ${formatDate(closure.closedAt)} HORA ${formatTime(closure.closedAt)}`, 8);
-
-  separator();
-
-  twoCol("ABIERTA", `${formatDate(closure.openedAt)} ${formatTime(closure.openedAt)}`);
-  twoCol("CERRADA", `${formatDate(closure.closedAt)} ${formatTime(closure.closedAt)}`);
-  twoCol("ABIERTA POR", closure.openedBy?.name?.toUpperCase() ?? "-");
-  twoCol("CERRADA POR", closure.closedBy?.name?.toUpperCase() ?? "-");
-
-  separator();
-
-  twoCol("TRANSACCIONES", String(closure.salesCount));
-  twoCol("VENTAS", formatTicketAmount(closure.salesTotal));
-  twoCol("CAJA INICIAL", formatTicketAmount(closure.openingCash));
-
-  separator();
-  centerLine("MEDIOS DE PAGO", 8, true);
-
-  Object.entries(closure.paymentTotals).forEach(([method, amount]) => {
-    twoCol(PAYMENT_LABELS[method as keyof typeof PAYMENT_LABELS], formatTicketAmount(Number(amount)));
-  });
-
-  separator();
-  centerLine("EGRESOS PROVEEDORES", 8, true);
-  Object.entries(closure.supplierPaymentTotals ?? {}).forEach(([method, amount]) => {
-    twoCol(PAYMENT_LABELS[method as keyof typeof PAYMENT_LABELS], formatTicketAmount(Number(amount)));
-  });
-
-  separator();
-  const supplierExpensesTotal = sumPaymentTotals(closure.supplierPaymentTotals);
-  const cashAtClose = closure.openingCash - supplierExpensesTotal;
-  const totalCash = closure.salesTotal + cashAtClose;
-  twoCol("CAJA AL CIERRE", formatTicketAmount(cashAtClose));
-  twoCol("TOTAL", formatTicketAmount(totalCash), 9, true);
-
-  doc.save(`cierre-caja-${formatSessionCode(closure.id)}.pdf`);
-}
-
-export async function tryPrintCashRegisterClosureReceipt(closure: CashRegisterClosure) {
-  const popup = window.open("", "_blank", "noopener,noreferrer,width=420,height=720");
-
-  if (!popup) {
-    return false;
+export function downloadCashRegisterClosureReceiptPdf(closure: CashRegisterTicket) {
+  const { height, lines, dividers } = layoutPdf(closure);
+  const doc = new jsPDF({ unit: "mm", format: [width, height], orientation: "portrait" });
+  doc.setFont("courier", "bold");
+  doc.setLineDashPattern([1, 1], 0);
+  for (const y of dividers) doc.line(margin, y, margin + contentWidth, y);
+  for (const line of lines) {
+    doc.setFontSize(line.size);
+    doc.text(line.text, line.x, line.y, { align: line.align });
   }
-
-  const html = buildCashRegisterClosureReceiptHtml(closure);
-
-  popup.document.open();
-  popup.document.write(html);
-  popup.document.close();
-
-  window.setTimeout(() => {
-    popup.focus();
-    popup.print();
-  }, 250);
-
-  return true;
-}
-
-export async function deliverCashRegisterClosureReceipt(closure: CashRegisterClosure) {
-  const printed = await tryPrintCashRegisterClosureReceipt(closure);
-
-  if (!printed) {
-    downloadCashRegisterClosureReceiptPdf(closure);
-    return { mode: "pdf" as const };
-  }
-
-  return { mode: "print" as const };
+  doc.save(`ticket-caja-${cashRegisterTicketCode(closure)}.pdf`);
 }

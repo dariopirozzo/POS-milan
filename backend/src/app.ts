@@ -4,10 +4,12 @@ import express from 'express';
 import { getDatabaseStatus } from './config/database';
 import { requireDatabase } from './middlewares/database.middleware';
 import { errorHandler } from './middlewares/error.middleware';
+import { dsiHistoryRoutes } from './routes/dsi-history.routes';
 import { authRoutes } from './routes/auth.routes';
 import { productsRoutes } from './routes/products.routes';
 import { salesRoutes } from './routes/sales.routes';
 import { purchasesRoutes } from './routes/purchases.routes';
+import { suppliersRoutes } from './routes/suppliers.routes';
 import { analyticsRoutes } from './routes/analytics.routes';
 import { cashRegisterRoutes } from './routes/cash-register.routes';
 import { customersRoutes } from './routes/customers.routes';
@@ -66,10 +68,12 @@ app.get('/health', (_req, res) => {
   });
 });
 
+app.use('/dsi-history', requireDatabase, dsiHistoryRoutes);
 app.use('/auth', requireDatabase, authRoutes);
 app.use('/products', requireDatabase, productsRoutes);
 app.use('/sales', requireDatabase, salesRoutes);
 app.use('/purchases', requireDatabase, purchasesRoutes);
+app.use('/suppliers', requireDatabase, suppliersRoutes);
 app.use('/analytics', requireDatabase, analyticsRoutes);
 app.use('/cash-register', requireDatabase, cashRegisterRoutes);
 app.use('/customers', requireDatabase, customersRoutes);

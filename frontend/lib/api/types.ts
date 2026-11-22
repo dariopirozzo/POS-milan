@@ -1,7 +1,10 @@
+export type VatTreatment = 0 | 2.5 | 5 | 10.5 | 21 | 27 | "exempt" | "untaxed";
+
 export type Product = {
   id: string;
   name: string;
   barcode?: string;
+  alternateBarcodes?: string[];
   price: number;
   cost: number;
   stock: number;
@@ -9,6 +12,7 @@ export type Product = {
   supplier?: string;
   minimumStock: number;
   soldCount: number;
+  vatTreatment?: VatTreatment | null;
 };
 
 export type AuthUser = {
@@ -104,6 +108,7 @@ export type CreateSaleInput = {
   clientReference?: string;
   invoiceType?: InvoiceType;
   paymentMethod: PaymentMethod;
+  initialPayment?: number;
   paymentBreakdown?: PaymentAllocation[];
   discountPercentage?: number;
   printRequested?: boolean;
@@ -124,6 +129,13 @@ export type SaleSessionSummary = {
 
 export type FiscalInvoiceData = {
   provider: "arca";
+  issuerCuit?: number;
+  issuerName?: string;
+  netAmount?: number;
+  vatAmount?: number;
+  fiscalDate?: string;
+  legend?: string;
+  observations?: Array<{ code?: number; message?: string }>;
   pointOfSale: number;
   voucherType: number;
   voucherNumber: number;
@@ -240,6 +252,20 @@ export type CashRegisterRangeSummary = {
   paymentTotals: CashPaymentTotals;
   supplierPaymentTotals: CashPaymentTotals;
   cashNet: number;
+  salesWithoutSession?: { count: number; total: number };
+  closedCashTotal?: number;
+  closedCashCount?: number;
+  historicalCash?: {
+    openingTotal: number;
+    closedTotal: number;
+    closedCount: number;
+    salesTotal: number;
+    salesCount: number;
+    orders: { count: number; total: number };
+    orderSeries?: { series: string | null; count: number; total: number; withCustomer: number }[];
+    ordersWithCustomer: { count: number; total: number };
+    payments: { code: string; label: string; amount: number }[];
+  };
   incomes: Array<{
     id: string;
     type: "sale" | "opening";
@@ -302,9 +328,7 @@ export type SettingsBusiness = {
   address: string;
   taxRate: number;
   arcaCuil: string;
-  arcaToken: string;
-  hasArcaToken: boolean;
-  arcaTokenUpdatedAt: string | null;
+  arcaEnvironment: "homologation" | "production";
   createdAt: string;
   updatedAt: string;
 };
@@ -314,20 +338,38 @@ export type SettingsResponse = {
   business: SettingsBusiness;
 };
 
+export type ArcaDiagnosticResponse = {
+  environment: "homologation" | "production";
+  cuit: number;
+  pointOfSale: number | null;
+  activePoints: number[];
+  certificateExpiresAt: string;
+  status: { appServer: string; dbServer: string; authServer: string };
+};
+
 export type AfipTestTicketResponse = {
-  environment: "testing" | "production";
-  issuedAt: string;
+  environment: "homologation";
   fiscalInvoice: FiscalInvoiceData;
-  requestData: {
-    cuit: number;
-    pointOfSale: number;
-    voucherType: number;
-    documentType: number;
-    documentNumber: number;
-    conditionIvaReceptorId: number;
-    total: number;
-    currency: "PES";
-  };
+};
+
+export type CustomerProfile = {
+  code?: string;
+  mobile?: string;
+  city?: string;
+  province?: string;
+  postalCode?: string;
+  saleTerms?: string;
+  priceList?: string;
+  seller?: string;
+  transport?: string;
+  zone?: string;
+  parentAccount?: string;
+  creditClassification?: string;
+  grossIncomeCondition?: string;
+  birthDate?: string;
+  creditAmount?: number | null;
+  discountPercentage?: number | null;
+  billingPercentage?: number | null;
 };
 
 export type Customer = {
@@ -340,6 +382,11 @@ export type Customer = {
   conditionIvaReceptorId: number;
   address: string;
   notes: string;
+  profile?: CustomerProfile;
+  createdByName?: string | null;
+  dsiId?: number | null;
+  dsiArchivedAt?: string | null;
+  inactive?: boolean;
   purchasesCount: number;
   invoiceACount: number;
   totalSpent: number;
@@ -357,6 +404,7 @@ export type CreateCustomerInput = {
   conditionIvaReceptorId?: number;
   address?: string;
   notes?: string;
+  profile?: CustomerProfile;
 };
 
 export type NotificationSeverity = "info" | "warning" | "critical" | "success";
@@ -454,7 +502,6 @@ export type ChangePasswordInput = {
 export type UpdateBusinessSettingsInput = {
   taxRate?: number;
   arcaCuil?: string;
-  arcaToken?: string;
 };
 
 export type CreatePurchaseInput = {

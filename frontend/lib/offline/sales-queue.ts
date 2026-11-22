@@ -63,10 +63,14 @@ function discountParts(subtotal: number, discountPercentage?: number) {
 
 export function cacheProductsLocally(products: Product[]) {
   if (!hasWindow()) return;
-  window.localStorage.setItem(
-    PRODUCTS_CACHE_KEY,
-    JSON.stringify({ updatedAt: new Date().toISOString(), items: products }),
-  );
+  try {
+    window.localStorage.setItem(
+      PRODUCTS_CACHE_KEY,
+      JSON.stringify({ updatedAt: new Date().toISOString(), items: products }),
+    );
+  } catch {
+    // El catálogo en línea sigue disponible si el navegador no puede guardar la copia.
+  }
 }
 
 export function getCachedProducts(): Product[] {
@@ -76,7 +80,9 @@ export function getCachedProducts(): Product[] {
     {},
   );
 
-  return Array.isArray(payload.items) ? payload.items : [];
+  if (!Array.isArray(payload.items)) return [];
+  // Las copias guardadas antes del orden estable pueden repetir un ID.
+  return Array.from(new Map(payload.items.map(product => [product.id, product])).values());
 }
 
 export function getQueuedSales() {

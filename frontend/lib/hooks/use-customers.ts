@@ -4,17 +4,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   createCustomer,
-  deleteCustomer,
+  deactivateCustomer,
   getCustomers,
   updateCustomer,
   type CreateCustomerInput,
   type Customer,
 } from "@/lib/api";
+import type { UpdateCustomerInput } from "@/lib/api/customers";
 
-export function useCustomers(search = "") {
+export function useCustomers(search = "", includeArchived = false) {
   return useQuery<Customer[]>({
-    queryKey: ["customers", { search }],
-    queryFn: ({ signal }) => getCustomers(search, signal),
+    queryKey: ["customers", { search, includeArchived }],
+    queryFn: ({ signal }) => getCustomers(search, signal, includeArchived),
   });
 }
 
@@ -33,7 +34,7 @@ export function useUpdateCustomer() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ id, payload }: { id: string; payload: Partial<CreateCustomerInput> }) =>
+    mutationFn: ({ id, payload }: { id: string; payload: UpdateCustomerInput }) =>
       updateCustomer(id, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["customers"] });
@@ -41,11 +42,11 @@ export function useUpdateCustomer() {
   });
 }
 
-export function useDeleteCustomer() {
+export function useDeactivateCustomer() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (id: string) => deleteCustomer(id),
+    mutationFn: deactivateCustomer,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["customers"] });
     },

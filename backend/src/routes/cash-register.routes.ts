@@ -5,6 +5,8 @@ import {
   getCashRegisterClosureDetail,
   getCashRegisterMonthlySummary,
   getCashRegisterOverview,
+  listCashRegisterHistory,
+  getHistoricalCashRegisterShift,
   getCashRegisterSummaryByRange,
   listCashRegisterClosures,
   openCashRegister,
@@ -114,6 +116,12 @@ router.get('/summary-range', validate(summaryRangeSchema), getCashRegisterSummar
 router.get('/summary-month', validate(summaryMonthSchema), getCashRegisterMonthlySummary);
 router.post('/open', validate(openCashSchema), openCashRegister);
 router.get('/closures', validate(closuresListSchema), listCashRegisterClosures);
+router.get('/history', validate(summaryRangeSchema.extend({
+  query: summaryRangeSchema.shape.query.extend({ page: z.string().regex(/^[1-9]\d{0,6}$/).optional() }),
+})), listCashRegisterHistory);
+router.get('/history/:id', validate(closureIdSchema.extend({
+  params: z.object({ id: z.string().regex(/^\d{1,10}$/) }),
+})), getHistoricalCashRegisterShift);
 router.get('/closures/:id', validate(closureIdSchema), getCashRegisterClosureDetail);
 router.delete('/closures/:id', validate(closureIdSchema), deleteCashRegisterClosure);
 router.post('/:id/close', validate(closeCashSchema), closeCashRegister);

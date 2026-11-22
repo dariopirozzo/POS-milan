@@ -96,11 +96,13 @@ function formatTicketAmount(value: number) {
   }).format(roundAmount(value));
 }
 
-function formatTicketDate(value: string) {
+function formatTicketDate(value: string, fiscalDate?: string) {
+  if (fiscalDate) return fiscalDate.split("-").reverse().join("/");
   return new Intl.DateTimeFormat("es-AR", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
+    timeZone: "America/Argentina/Buenos_Aires",
   }).format(new Date(value));
 }
 
@@ -110,6 +112,7 @@ function formatTicketTime(value: string) {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
+    timeZone: "America/Argentina/Buenos_Aires",
   }).format(new Date(value));
 }
 
@@ -163,6 +166,11 @@ function buildCustomerHtml(customer: TicketCustomer | null) {
       ${address ? `<div class="line">DOMICILIO: ${escapeHtml(address.toUpperCase())}</div>` : ""}`;
 }
 
+function vatLabel(payload: TicketPayload, fiscalInvoice: TicketPayload["fiscalInvoice"]) {
+  if (fiscalInvoice?.voucherType === 6) return "IVA CONTENIDO";
+  return fiscalInvoice?.vatAmount !== undefined ? "IVA" : `IVA ${formatTaxRateLabel(payload.taxRate)}%`;
+}
+
 function calculateVatAmount(total: number, taxRate: number) {
   if (!Number.isFinite(taxRate) || taxRate <= 0) {
     return 0;
@@ -175,6 +183,14 @@ function calculateVatAmount(total: number, taxRate: number) {
 function invoiceLabel(invoiceType: TicketPayload["invoiceType"], fiscalInvoice: TicketPayload["fiscalInvoice"]) {
   if (fiscalInvoice?.voucherType === 1) {
     return "FACTURA A";
+  }
+
+  if (fiscalInvoice?.voucherType === 6) {
+    return "FACTURA B";
+  }
+
+  if (fiscalInvoice?.voucherType === 51) {
+    return fiscalInvoice?.issuerName ? "FACTURA A" : "FACTURA M";
   }
 
   if (fiscalInvoice?.voucherType === 11) {
@@ -266,7 +282,7 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
     createdAt: payload.createdAt,
     fiscalInvoice: printableFiscalInvoice,
   });
-  const vatAmount = calculateVatAmount(payload.total, payload.taxRate);
+  const vatAmount = printableFiscalInvoice?.vatAmount ?? calculateVatAmount(payload.total, payload.taxRate);
   const showDiscount = payload.discountAmount > 0;
   const showConsumerLabel =
     printableInvoiceType === "consumer_final" ||
@@ -303,7 +319,7 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Ticket ${escapeHtml(formatTicketNumber(payload.ticketNumber))}</title>
+    <title>Ticket ${escapeHtml(formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber))}</title>
     <style>
       :root { color-scheme: light; }
       * { box-sizing: border-box; }
@@ -406,6 +422,7 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
   <body>
     <main class="ticket">
       <div class="store-name">${escapeHtml(payload.businessName.toUpperCase())}</div>
+      ${printableFiscalInvoice?.issuerName ? `<div class="line">${escapeHtml(printableFiscalInvoice.issuerName)}</div>` : ""}
       ${payload.businessAddress ? `<div class="line">${escapeHtml(payload.businessAddress.toUpperCase())}</div>` : ""}
       ${payload.businessCuil ? `<div class="line">CUIT NRO.: ${escapeHtml(payload.businessCuil)}</div>` : ""}
       ${showConsumerLabel ? '<div class="line">A CONSUMIDOR FINAL</div>' : ""}
@@ -414,8 +431,9 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
       <div class="separator"></div>
 
       <div class="line">COD. ${escapeHtml(formatTicketCode(printableInvoiceType, printableFiscalInvoice))} - ${escapeHtml(invoiceLabel(printableInvoiceType, printableFiscalInvoice))}</div>
-      <div class="line">P.V. NRO. ${escapeHtml(formatPointOfSale(printableFiscalInvoice))} - NRO. T. ${escapeHtml(formatTicketNumber(payload.ticketNumber))}</div>
-      <div class="line">FECHA ${escapeHtml(formatTicketDate(payload.createdAt))}    HORA ${escapeHtml(formatTicketTime(payload.createdAt))}</div>
+      ${printableFiscalInvoice?.legend ? `<div class="line">${escapeHtml(printableFiscalInvoice.legend)}</div>` : ""}
+      <div class="line">P.V. NRO. ${escapeHtml(formatPointOfSale(printableFiscalInvoice))} - NRO. T. ${escapeHtml(formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber))}</div>
+      <div class="line">FECHA ${escapeHtml(formatTicketDate(payload.createdAt, printableFiscalInvoice?.fiscalDate))}    HORA ${escapeHtml(formatTicketTime(payload.createdAt))}</div>
 
       <div class="separator"></div>
 
@@ -463,7 +481,7 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
 
       <div class="center footer-legend">REGIMEN DE TRANSPARENCIA FISCAL AL</div>
       <div class="center footer-legend">CONSUMIDOR (LEY 27.743)</div>
-      <div class="center">IVA ${escapeHtml(formatTaxRateLabel(payload.taxRate))}%: ${escapeHtml(formatTicketAmount(vatAmount))}</div>
+      <div class="center">${escapeHtml(vatLabel(payload, printableFiscalInvoice))}: ${escapeHtml(formatTicketAmount(vatAmount))}</div>
 
       ${
         qrDataUrl
@@ -490,7 +508,8 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
 }
 
 async function downloadExistingFiscalPdf(payload: TicketPayload) {
-  const pdfUrl = resolvePrintableFiscalInvoice(payload)?.pdfUrl;
+  const printableFiscalInvoice = resolvePrintableFiscalInvoice(payload);
+  const pdfUrl = printableFiscalInvoice?.pdfUrl;
 
   if (!pdfUrl) {
     return false;
@@ -507,7 +526,7 @@ async function downloadExistingFiscalPdf(payload: TicketPayload) {
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = objectUrl;
-    link.download = `ticket-${formatTicketNumber(payload.ticketNumber)}.pdf`;
+    link.download = `ticket-${formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber)}.pdf`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -601,7 +620,7 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
     y += 4;
   };
 
-  const vatAmount = calculateVatAmount(payload.total, payload.taxRate);
+  const vatAmount = printableFiscalInvoice?.vatAmount ?? calculateVatAmount(payload.total, payload.taxRate);
   const showDiscount = payload.discountAmount > 0;
   const showConsumerLabel =
     printableInvoiceType === "consumer_final" ||
@@ -609,6 +628,7 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
     printableFiscalInvoice?.documentNumber === 0;
 
   leftLine(payload.businessName.toUpperCase(), 13, true);
+  if (printableFiscalInvoice?.issuerName) leftLine(printableFiscalInvoice.issuerName, 9);
   if (payload.businessAddress) {
     leftLine(payload.businessAddress.toUpperCase(), 9);
   }
@@ -631,8 +651,9 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
   separator();
 
   leftLine(`COD. ${formatTicketCode(printableInvoiceType, printableFiscalInvoice)} - ${invoiceLabel(printableInvoiceType, printableFiscalInvoice)}`, 9);
-  leftLine(`P.V. NRO. ${formatPointOfSale(printableFiscalInvoice)} - NRO. T. ${formatTicketNumber(payload.ticketNumber)}`, 9);
-  leftLine(`FECHA ${formatTicketDate(payload.createdAt)}    HORA ${formatTicketTime(payload.createdAt)}`, 9);
+  if (printableFiscalInvoice?.legend) leftLine(printableFiscalInvoice.legend, 8);
+  leftLine(`P.V. NRO. ${formatPointOfSale(printableFiscalInvoice)} - NRO. T. ${formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber)}`, 9);
+  leftLine(`FECHA ${formatTicketDate(payload.createdAt, printableFiscalInvoice?.fiscalDate)}    HORA ${formatTicketTime(payload.createdAt)}`, 9);
 
   separator();
 
@@ -670,7 +691,7 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
 
   centerLine("REGIMEN DE TRANSPARENCIA FISCAL AL", 9, true);
   centerLine("CONSUMIDOR (LEY 27.743)", 9, true);
-  centerLine(`IVA ${formatTaxRateLabel(payload.taxRate)}%: ${formatTicketAmount(vatAmount)}`, 9);
+  centerLine(`${vatLabel(payload, printableFiscalInvoice)}: ${formatTicketAmount(vatAmount)}`, 9);
 
   if (qrDataUrl) {
     y += 2;
@@ -683,7 +704,7 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
     centerLine(`VTO. CAE ${printableFiscalInvoice.caeDueDate}`, 8);
   }
 
-  doc.save(`ticket-${formatTicketNumber(payload.ticketNumber)}.pdf`);
+  doc.save(`ticket-${formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber)}.pdf`);
 }
 
 function closePrintWindow(popup?: Window | null) {
@@ -767,7 +788,7 @@ export async function openSaleReceiptPdfPreview(sale: AnySale, options?: PrintSa
     y += 4;
   };
 
-  const vatAmount = calculateVatAmount(payload.total, payload.taxRate);
+  const vatAmount = printableFiscalInvoice?.vatAmount ?? calculateVatAmount(payload.total, payload.taxRate);
   const showDiscount = payload.discountAmount > 0;
   const showConsumerLabel =
     printableInvoiceType === "consumer_final" ||
@@ -775,6 +796,7 @@ export async function openSaleReceiptPdfPreview(sale: AnySale, options?: PrintSa
     printableFiscalInvoice?.documentNumber === 0;
 
   leftLine(payload.businessName.toUpperCase(), 13, true);
+  if (printableFiscalInvoice?.issuerName) leftLine(printableFiscalInvoice.issuerName, 9);
   if (payload.businessAddress) leftLine(payload.businessAddress.toUpperCase(), 9);
   if (payload.businessCuil) leftLine(`CUIT NRO.: ${payload.businessCuil}`, 9);
   if (showConsumerLabel) leftLine("A CONSUMIDOR FINAL", 9);
@@ -788,8 +810,9 @@ export async function openSaleReceiptPdfPreview(sale: AnySale, options?: PrintSa
 
   separator();
   leftLine(`COD. ${formatTicketCode(printableInvoiceType, printableFiscalInvoice)} - ${invoiceLabel(printableInvoiceType, printableFiscalInvoice)}`, 9);
-  leftLine(`P.V. NRO. ${formatPointOfSale(printableFiscalInvoice)} - NRO. T. ${formatTicketNumber(payload.ticketNumber)}`, 9);
-  leftLine(`FECHA ${formatTicketDate(payload.createdAt)}    HORA ${formatTicketTime(payload.createdAt)}`, 9);
+  if (printableFiscalInvoice?.legend) leftLine(printableFiscalInvoice.legend, 8);
+  leftLine(`P.V. NRO. ${formatPointOfSale(printableFiscalInvoice)} - NRO. T. ${formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber)}`, 9);
+  leftLine(`FECHA ${formatTicketDate(payload.createdAt, printableFiscalInvoice?.fiscalDate)}    HORA ${formatTicketTime(payload.createdAt)}`, 9);
   separator();
 
   payload.items.forEach((item) => {
@@ -817,7 +840,7 @@ export async function openSaleReceiptPdfPreview(sale: AnySale, options?: PrintSa
 
   centerLine("REGIMEN DE TRANSPARENCIA FISCAL AL", 9, true);
   centerLine("CONSUMIDOR (LEY 27.743)", 9, true);
-  centerLine(`IVA ${formatTaxRateLabel(payload.taxRate)}%: ${formatTicketAmount(vatAmount)}`, 9);
+  centerLine(`${vatLabel(payload, printableFiscalInvoice)}: ${formatTicketAmount(vatAmount)}`, 9);
 
   if (qrDataUrl) {
     y += 2;
@@ -882,7 +905,7 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
   const payload = extractTicketPayload(sale);
   const printableInvoiceType = resolveReceiptVariant(payload);
   const printableFiscalInvoice = resolvePrintableFiscalInvoice(payload);
-  const fileName = `ticket-${formatTicketNumber(payload.ticketNumber)}.pdf`;
+  const fileName = `ticket-${formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber)}.pdf`;
   const fiscalPdfUrl = printableFiscalInvoice?.pdfUrl;
 
   if (fiscalPdfUrl) {
@@ -950,7 +973,7 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
     y += 4;
   };
 
-  const vatAmount = calculateVatAmount(payload.total, payload.taxRate);
+  const vatAmount = printableFiscalInvoice?.vatAmount ?? calculateVatAmount(payload.total, payload.taxRate);
   const showDiscount = payload.discountAmount > 0;
   const showConsumerLabel =
     printableInvoiceType === "consumer_final" ||
@@ -958,6 +981,7 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
     printableFiscalInvoice?.documentNumber === 0;
 
   leftLine(payload.businessName.toUpperCase(), 13, true);
+  if (printableFiscalInvoice?.issuerName) leftLine(printableFiscalInvoice.issuerName, 9);
   if (payload.businessAddress) leftLine(payload.businessAddress.toUpperCase(), 9);
   if (payload.businessCuil) leftLine(`CUIT NRO.: ${payload.businessCuil}`, 9);
   if (showConsumerLabel) leftLine("A CONSUMIDOR FINAL", 9);
@@ -971,8 +995,9 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
 
   separator();
   leftLine(`COD. ${formatTicketCode(printableInvoiceType, printableFiscalInvoice)} - ${invoiceLabel(printableInvoiceType, printableFiscalInvoice)}`, 9);
-  leftLine(`P.V. NRO. ${formatPointOfSale(printableFiscalInvoice)} - NRO. T. ${formatTicketNumber(payload.ticketNumber)}`, 9);
-  leftLine(`FECHA ${formatTicketDate(payload.createdAt)}    HORA ${formatTicketTime(payload.createdAt)}`, 9);
+  if (printableFiscalInvoice?.legend) leftLine(printableFiscalInvoice.legend, 8);
+  leftLine(`P.V. NRO. ${formatPointOfSale(printableFiscalInvoice)} - NRO. T. ${formatTicketNumber(printableFiscalInvoice?.voucherNumber ?? payload.ticketNumber)}`, 9);
+  leftLine(`FECHA ${formatTicketDate(payload.createdAt, printableFiscalInvoice?.fiscalDate)}    HORA ${formatTicketTime(payload.createdAt)}`, 9);
   separator();
 
   payload.items.forEach((item) => {
@@ -1000,7 +1025,7 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
 
   centerLine("REGIMEN DE TRANSPARENCIA FISCAL AL", 9, true);
   centerLine("CONSUMIDOR (LEY 27.743)", 9, true);
-  centerLine(`IVA ${formatTaxRateLabel(payload.taxRate)}%: ${formatTicketAmount(vatAmount)}`, 9);
+  centerLine(`${vatLabel(payload, printableFiscalInvoice)}: ${formatTicketAmount(vatAmount)}`, 9);
 
   if (qrDataUrl) {
     y += 2;

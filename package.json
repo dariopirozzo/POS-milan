@@ -8,6 +8,9 @@
     "dev:backend": "npm --prefix backend run dev:watch",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
     "typecheck:backend": "npm --prefix backend run typecheck",
-    "lint:frontend": "npm --prefix frontend run lint"
+    "lint:frontend": "npm --prefix frontend run lint",
+    "dsi": "node backend/scripts/dsi/import.cjs",
+    "dsi:exportar": "python3 backend/scripts/dsi/export.py && python3 backend/scripts/dsi/incidencias.py",
+    "dsi:conciliar": "node backend/scripts/dsi/conciliar.cjs"
   }
 }

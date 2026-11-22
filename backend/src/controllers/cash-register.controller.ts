@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { listCashHistory, getHistoricalShift } from '../services/cash-history.service';
 import { cashRegisterService } from '../services/cash-register.service';
 import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils/appError';
@@ -109,4 +110,15 @@ export const deleteCashRegisterClosure = asyncHandler(async (req: Request, res: 
   const { businessId } = assertUser(req);
   await cashRegisterService.deleteClosure(businessId, req.params.id);
   res.status(204).send();
+});
+
+
+export const listCashRegisterHistory = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId } = assertUser(req);
+  res.json(await listCashHistory(businessId, String(req.query.from), String(req.query.to), Number(req.query.page ?? 1)));
+});
+
+export const getHistoricalCashRegisterShift = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId } = assertUser(req);
+  res.json(await getHistoricalShift(businessId, Number(req.params.id)));
 });

@@ -4,8 +4,8 @@
   "description": "Punto de venta de Perfumería Milan.",
   "start_url": "/dashboard",
   "display": "standalone",
-  "background_color": "#faf5ed",
-  "theme_color": "#513d30",
+  "background_color": "#f6f5f3",
+  "theme_color": "#3b2a21",
   "icons": [
     {
       "src": "/milan-icon.svg",

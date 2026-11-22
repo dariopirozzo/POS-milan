@@ -2,15 +2,11 @@
 
 import { useMemo, useState, type FormEvent } from "react";
 import {
-  AlertTriangle,
-  FileDown,
   Minus,
   Pencil,
   Plus,
   ReceiptText,
   Search,
-  ShieldCheck,
-  ShoppingCart,
   Trash2,
   UserPlus,
   UsersRound,
@@ -18,9 +14,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { CustomerAccount } from "@/components/customer-account";
+import { DsiCustomerDetail } from "@/components/dsi-customer-detail";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Modal, ModalPanel } from "@/components/ui/modal";
 import {
   Card,
   CardContent,
@@ -45,6 +44,7 @@ import {
   ApiError,
   type CreateCustomerInput,
   type Customer,
+  type CustomerProfile,
   type InvoiceType,
   type PaymentMethod,
   type Product,
@@ -52,7 +52,7 @@ import {
 import {
   useCreateCustomer,
   useCustomers,
-  useDeleteCustomer,
+  useDeactivateCustomer,
   useUpdateCustomer,
 } from "@/lib/hooks/use-customers";
 import { useProducts } from "@/lib/hooks/use-products";
@@ -81,6 +81,32 @@ const PAYMENT_METHODS: Array<{ value: Exclude<PaymentMethod, "mixed">; label: st
   { value: "credit_card", label: "Crédito" },
 ];
 
+const contactProfileFields = {
+  mobile: "Celular",
+  city: "Localidad",
+  province: "Provincia",
+  postalCode: "Código postal",
+  birthDate: "Fecha de nacimiento",
+} as const;
+
+const commercialProfileFields = {
+  code: "Código de cliente",
+  saleTerms: "Condición de venta",
+  priceList: "Lista de precios",
+  seller: "Vendedor",
+  transport: "Transporte",
+  zone: "Zona",
+  parentAccount: "Cabecera",
+  creditClassification: "Clasificación de crédito",
+  grossIncomeCondition: "Condición IIBB",
+} as const;
+
+const numericProfileFields = {
+  creditAmount: "Crédito registrado",
+  discountPercentage: "Descuento (%)",
+  billingPercentage: "Facturación (%)",
+} as const;
+
 type CustomerFormState = {
   name: string;
   email: string;
@@ -90,6 +116,7 @@ type CustomerFormState = {
   conditionIvaReceptorId: string;
   address: string;
   notes: string;
+  profile: Partial<Record<keyof CustomerProfile, string>>;
 };
 
 type CustomerCartItem = {
@@ -110,9 +137,10 @@ const emptyCustomerForm: CustomerFormState = {
   phone: "",
   documentType: "80",
   documentNumber: "",
-  conditionIvaReceptorId: "1",
+  conditionIvaReceptorId: "5",
   address: "",
   notes: "",
+  profile: {},
 };
 
 function normalizeSearch(value: string) {
@@ -176,7 +204,7 @@ function productMatchesSearch(product: Product, search: string) {
     return true;
   }
 
-  return [product.name, product.barcode ?? "", product.category ?? "", product.supplier ?? ""]
+  return [product.name, product.barcode ?? "", ...(product.alternateBarcodes ?? []), product.category ?? "", product.supplier ?? ""]
     .join(" ")
     .toLowerCase()
     .includes(needle);
@@ -192,6 +220,7 @@ function customerToForm(customer: Customer): CustomerFormState {
     conditionIvaReceptorId: String(customer.conditionIvaReceptorId ?? 1),
     address: customer.address,
     notes: customer.notes,
+    profile: Object.fromEntries(Object.entries(customer.profile ?? {}).map(([field, value]) => [field, value == null ? "" : String(value)])),
   };
 }
 
@@ -231,6 +260,14 @@ function buildCustomerPayload(form: CustomerFormState): CreateCustomerInput {
     conditionIvaReceptorId: Number(form.conditionIvaReceptorId),
     address: form.address,
     notes: form.notes,
+    profile: {
+      ...Object.fromEntries(Object.keys({ ...contactProfileFields, ...commercialProfileFields })
+        .map(field => [field, form.profile[field as keyof CustomerProfile] ?? ""])),
+      ...Object.fromEntries(Object.keys(numericProfileFields).map(field => {
+        const value = form.profile[field as keyof CustomerProfile];
+        return [field, value ? Number(value) : null];
+      })),
+    },
   };
 }
 
@@ -239,11 +276,17 @@ function getErrorMessage(error: unknown, fallback: string) {
 }
 
 export default function CustomersPage() {
-  const customersQuery = useCustomers();
+  const customersQuery = useCustomers("", true);
+  const [customerToDeactivate, setCustomerToDeactivate] = useState<Customer | null>(null);
+  const [accountCustomer, setAccountCustomer] = useState<Customer | null>(null);
+  const [onAccount, setOnAccount] = useState(false);
+  const [initialPayment, setInitialPayment] = useState("0");
+  const [saleReference, setSaleReference] = useState("");
+  const [dsiCustomer, setDsiCustomer] = useState<Customer | null>(null);
   const productsQuery = useProducts();
   const createCustomer = useCreateCustomer();
   const updateCustomer = useUpdateCustomer();
-  const deleteCustomer = useDeleteCustomer();
+  const deactivateCustomer = useDeactivateCustomer();
   const createSale = useCreateSale();
   const retrySaleBilling = useRetrySaleBilling();
   const salesQuery = useSales(100);
@@ -254,6 +297,7 @@ export default function CustomersPage() {
   const [customerForm, setCustomerForm] = useState<CustomerFormState>(emptyCustomerForm);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
+  const [saleStep, setSaleStep] = useState<"products" | "payment">("products");
   const [saleCustomer, setSaleCustomer] = useState<Customer | null>(null);
   const [productSearch, setProductSearch] = useState("");
   const [cart, setCart] = useState<CustomerCartItem[]>([]);
@@ -327,8 +371,12 @@ export default function CustomersPage() {
     [cart],
   );
 
+  const cartUnits = cart.reduce((total, item) => total + item.quantity, 0);
+  const paidNow = initialPayment.trim() ? Number(initialPayment) : 0;
+  const invalidAdvance = onAccount && (!Number.isFinite(paidNow) || paidNow < 0 || paidNow > Math.round(cartTotal * 100) / 100);
+
   const saleFiscalMessage =
-    saleCustomer && invoiceType === "fiscal_ticket" && !isFiscalReady(saleCustomer)
+    saleCustomer && !onAccount && invoiceType === "fiscal_ticket" && !isFiscalReady(saleCustomer)
       ? "Completá documento, condición IVA y domicilio fiscal antes de facturar a nombre del cliente."
       : null;
 
@@ -346,9 +394,13 @@ export default function CustomersPage() {
 
   const openSaleModal = (customer: Customer) => {
     setSaleCustomer(customer);
+    setSaleStep("products");
+    setSaleReference(crypto.randomUUID());
+    setOnAccount(false);
+    setInitialPayment("0");
     setCart([]);
     setProductSearch("");
-    setInvoiceType("fiscal_ticket");
+    setInvoiceType(isFiscalReady(customer) ? "fiscal_ticket" : "consumer_final");
     setPaymentMethod("cash");
   };
 
@@ -363,6 +415,27 @@ export default function CustomersPage() {
     setCart([]);
     setProductSearch("");
   };
+
+  const renderProfileFields = (fields: Partial<Record<keyof CustomerProfile, string>>, numeric = false) =>
+    Object.entries(fields).map(([field, label]) => {
+      const key = field as keyof CustomerProfile;
+      return (
+        <div key={key} className="space-y-2">
+          <Label htmlFor={`customer-profile-${key}`}>{label}</Label>
+          <Input id={`customer-profile-${key}`} type={numeric ? "number" : key === "birthDate" ? "date" : "text"}
+            min={numeric ? 0 : undefined}
+            max={numeric && key !== "creditAmount" ? 100 : undefined}
+            step={numeric ? 0.01 : undefined}
+            maxLength={numeric ? undefined : 200}
+            value={customerForm.profile[key] ?? ""}
+            onChange={event => {
+              const value = event.target.value;
+              setCustomerForm(current => ({ ...current, profile: { ...current.profile, [key]: value } }));
+            }}
+          />
+        </div>
+      );
+    });
 
   const handleCustomerSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -391,20 +464,25 @@ export default function CustomersPage() {
     }
   };
 
-  const handleDeleteCustomer = async (customer: Customer) => {
-    const confirmed = window.confirm(
-      `¿Eliminar a ${customer.name}? Las ventas ya emitidas conservan los datos fiscales guardados.`,
-    );
-
-    if (!confirmed) {
-      return;
-    }
-
+  const confirmCustomerDeactivation = async () => {
+    if (!customerToDeactivate) return;
     try {
-      await deleteCustomer.mutateAsync(customer.id);
-      toast.success("Cliente eliminado.");
+      await deactivateCustomer.mutateAsync(customerToDeactivate.id);
+      setCustomerToDeactivate(null);
+      toast.success("Cliente dado de baja.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "No se pudo eliminar el cliente"));
+      toast.error(getErrorMessage(error, "No se pudo dar de baja al cliente"));
+    }
+  };
+
+  const reactivateCustomer = async () => {
+    if (!editingCustomer) return;
+    try {
+      const customer = await updateCustomer.mutateAsync({ id: editingCustomer.id, payload: { inactive: false } });
+      setEditingCustomer(customer);
+      toast.success("Cliente dado de alta.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo dar de alta al cliente"));
     }
   };
 
@@ -470,7 +548,7 @@ export default function CustomersPage() {
   };
 
   const handleCreateSale = async () => {
-    if (!saleCustomer) {
+    if (!saleCustomer || createSale.isPending || invalidAdvance) {
       return;
     }
 
@@ -487,7 +565,9 @@ export default function CustomersPage() {
     try {
       const result = await createSale.mutateAsync({
         customerId: saleCustomer.id,
-        invoiceType,
+        clientReference: saleReference,
+        ...(onAccount ? { initialPayment: paidNow } : {}),
+        invoiceType: onAccount ? "consumer_final" : invoiceType,
         paymentMethod,
         printRequested: true,
         items: cart.map((item) => ({
@@ -504,9 +584,15 @@ export default function CustomersPage() {
           result.sale.billingError ??
             "La factura quedó pendiente. No se descontó stock ni se confirmó la venta.",
         );
+      } else if (onAccount) {
+        toast.success("Venta a cuenta registrada.");
       } else {
-        await downloadSaleReceiptPdf(result.sale);
-        toast.success("Venta creada. Se descargó la factura.");
+        try {
+          await downloadSaleReceiptPdf(result.sale);
+          toast.success("Venta registrada. Se descargó el comprobante.");
+        } catch {
+          toast.warning("Venta registrada. Podés descargar el comprobante desde Historial de ventas.");
+        }
       }
     } catch (error) {
       toast.error(getErrorMessage(error, "No se pudo crear la venta"));
@@ -522,33 +608,6 @@ export default function CustomersPage() {
       headerBadgeTooltip="Cantidad total de clientes registrados en la base, sin considerar los filtros aplicados al listado."
     >
       <div className="space-y-5">
-        <section className="rounded-3xl border border-[var(--whole-wheat)] bg-[linear-gradient(145deg,#ffffff,var(--eucalyptus-soft))] p-5 shadow-[var(--shadow-lg)]">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-start gap-3">
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--eucalyptus-soft)] text-[var(--success)]">
-                <UsersRound className="h-5 w-5" />
-              </span>
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--muted)]">
-                  Estado de la cartera
-                </p>
-                <h2 className="mt-1 text-xl font-semibold text-[var(--foreground)]">
-                  Base de clientes organizada
-                </h2>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Badge variant="secondary" tooltip="Cantidad total de clientes guardados en la base.">{stats.total} registrados</Badge>
-                  <Badge variant="success" tooltip="Clientes que tienen documento, condición fiscal y domicilio suficientes para facturar."><ShieldCheck className="mr-1 h-3.5 w-3.5" />{stats.fiscalReady} completos</Badge>
-                  <Badge variant="warning" tooltip="Clientes a los que les falta completar algún dato necesario para la facturación.">{Math.max(stats.total - stats.fiscalReady, 0)} requieren datos</Badge>
-                </div>
-              </div>
-            </div>
-            <Button className="h-12 gap-2 bg-[var(--success)] px-5 hover:bg-[#325544]" onClick={openCreateCustomerModal}>
-              <UserPlus className="h-4 w-4" />
-              Agregar cliente
-            </Button>
-          </div>
-        </section>
-
         {pendingCustomerInvoices.length ? (
           <Card className="border-[rgba(255,179,0,0.32)] bg-[rgba(255,179,0,0.08)]">
             <CardHeader className="pb-3">
@@ -626,18 +685,24 @@ export default function CustomersPage() {
 
         <Card className="border-[var(--whole-wheat)] bg-white/95">
           <CardHeader className="pb-3">
-            <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
-              <div className="flex items-center gap-3">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--eucalyptus-soft)] text-[var(--success)]">
-                  <UsersRound className="h-5 w-5" />
-                </span>
-                <div>
-                  <CardDescription>Listado</CardDescription>
-                  <CardTitle>Base de clientes</CardTitle>
-                  <p className="mt-1 text-xs text-[var(--muted)]">{filteredCustomers.length} de {stats.total} resultados</p>
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--eucalyptus-soft)] text-[var(--success)]">
+                    <UsersRound className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <CardDescription>Listado</CardDescription>
+                    <CardTitle>Base de clientes</CardTitle>
+                    <p className="mt-1 text-xs text-[var(--muted)]">{filteredCustomers.length} de {stats.total} resultados</p>
+                  </div>
                 </div>
+                <Button className="gap-2 bg-[var(--success)] hover:bg-[#325544]" onClick={openCreateCustomerModal}>
+                  <UserPlus className="h-4 w-4" />
+                  Agregar cliente
+                </Button>
               </div>
-              <div className="grid gap-2 md:grid-cols-[minmax(260px,1fr)_210px_180px] xl:min-w-[720px]">
+              <div className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.75fr)]">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
                   <Input
@@ -670,8 +735,83 @@ export default function CustomersPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <div className="overflow-hidden rounded-[24px] border border-[var(--border)] bg-white/76">
-              <div className="overflow-x-auto">
+            <div className="grid gap-3 md:grid-cols-2 lg:hidden">
+              {customersQuery.isLoading ? (
+                Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-36" />)
+              ) : filteredCustomers.length ? (
+                filteredCustomers.map((customer) => (
+                  <article
+                    key={customer.id}
+                    className="rounded-2xl border border-[var(--border)] bg-white p-4 shadow-[var(--shadow-sm)]"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="break-words font-semibold text-[var(--foreground)]">{customer.name}</span>
+                      {customer.inactive && <Badge variant="secondary">Baja</Badge>}
+                      {isInvoiceAProfile(customer) ? <Badge variant="default">Factura A</Badge> : null}
+                      {!isFiscalReady(customer) ? <Badge variant="warning">Datos incompletos</Badge> : null}
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--muted)]">
+                      {customer.documentNumber
+                        ? `${documentTypeLabel(customer.documentType)} ${customer.documentNumber} · ${ivaConditionLabel(customer.conditionIvaReceptorId)}`
+                        : "Sin documento fiscal"}
+                    </p>
+                    <p className="mt-1 break-all text-sm text-[var(--secondary)]">{customer.email || "Sin email"}</p>
+
+                    <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+                      <div className="rounded-xl bg-[var(--background)] p-2.5 text-center">
+                        <p className="text-xs text-[var(--muted)]">Ventas</p>
+                        <p className="mt-0.5 font-semibold">{customer.purchasesCount}</p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--background)] p-2.5 text-center">
+                        <p className="text-xs text-[var(--muted)]">Facturas A</p>
+                        <p className="mt-0.5 font-semibold">{customer.invoiceACount}</p>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-2 gap-2 border-t border-[var(--border)] pt-3">
+                      <Button
+                        className="col-span-2"
+                        aria-label={`Nueva venta para ${customer.name}`}
+                        onClick={() => openSaleModal(customer)}
+                        disabled={Boolean(customer.inactive)}
+                      >
+                        <ReceiptText className="h-4 w-4" />
+                        Nueva venta
+                      </Button>
+                      <Button variant="outline" onClick={() => setAccountCustomer(customer)}>Cuenta</Button>
+                      {customer.dsiId != null && (
+                        <Button variant="outline" onClick={() => setDsiCustomer(customer)}>Detalle</Button>
+                      )}
+                      <Button
+                        variant="outline"
+                        aria-label={`Editar ${customer.name}`}
+                        onClick={() => openEditCustomerModal(customer)}
+                      >
+                        <Pencil className="h-4 w-4" />
+                        Editar
+                      </Button>
+                      <Button
+                        variant="outline"
+                        aria-label={`Dar de baja a ${customer.name}`}
+                        onClick={() => setCustomerToDeactivate(customer)}
+                        disabled={Boolean(customer.inactive) || deactivateCustomer.isPending}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        Dar de baja
+                      </Button>
+                    </div>
+                  </article>
+                ))
+              ) : (
+                <div className="rounded-2xl border border-dashed border-[var(--border)] p-8 text-center md:col-span-2">
+                  <p className="text-base font-semibold text-[var(--foreground)]">No hay clientes para esos filtros</p>
+                  <p className="mt-2 text-sm text-[var(--muted)]">Probá otra búsqueda o agregá un cliente nuevo.</p>
+                </div>
+              )}
+            </div>
+
+            <div className="hidden overflow-hidden rounded-[24px] border border-[var(--border)] bg-white/76 lg:block">
+              <div className="max-w-full overflow-x-auto overscroll-x-contain">
                 <Table className="min-w-[920px]">
                   <TableHeader>
                     <TableRow>
@@ -700,6 +840,7 @@ export default function CustomersPage() {
                                 <span className="font-semibold text-[var(--foreground)]">
                                   {customer.name}
                                 </span>
+                                {customer.inactive && <Badge variant="secondary">Baja</Badge>}
                                 {isInvoiceAProfile(customer) ? (
                                   <Badge variant="default" tooltip="El perfil fiscal del cliente permite emitir comprobantes de tipo Factura A.">Factura A</Badge>
                                 ) : null}
@@ -726,7 +867,9 @@ export default function CustomersPage() {
                             {customer.invoiceACount}
                           </TableCell>
                           <TableCell>
-                            <div className="flex justify-end gap-2">
+                            <div className="flex flex-wrap justify-end gap-2">
+                              <Button variant="outline" onClick={() => setAccountCustomer(customer)}>Cuenta</Button>
+                              {customer.dsiId != null && <Button variant="outline" onClick={() => setDsiCustomer(customer)}>Detalle</Button>}
                               <Button
                                 size="icon"
                                 variant="outline"
@@ -737,22 +880,23 @@ export default function CustomersPage() {
                                 <Pencil className="h-4 w-4" />
                               </Button>
                               <Button
-                                size="icon"
-                                variant="outline"
-                                title="Eliminar cliente"
-                                aria-label={`Eliminar ${customer.name}`}
-                                onClick={() => void handleDeleteCustomer(customer)}
-                                disabled={deleteCustomer.isPending}
+                                title="Nueva venta"
+                                aria-label={`Nueva venta para ${customer.name}`}
+                                onClick={() => openSaleModal(customer)}
+                                disabled={Boolean(customer.inactive)}
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <ReceiptText className="h-4 w-4" />
+                                Nueva venta
                               </Button>
                               <Button
                                 size="icon"
-                                title="Generar venta"
-                                aria-label={`Generar venta para ${customer.name}`}
-                                onClick={() => openSaleModal(customer)}
+                                variant="outline"
+                                title="Dar de baja al cliente"
+                                aria-label={`Dar de baja a ${customer.name}`}
+                                onClick={() => setCustomerToDeactivate(customer)}
+                                disabled={Boolean(customer.inactive) || deactivateCustomer.isPending}
                               >
-                                <ReceiptText className="h-4 w-4" />
+                                <Trash2 className="h-4 w-4" />
                               </Button>
                             </div>
                           </TableCell>
@@ -780,9 +924,28 @@ export default function CustomersPage() {
         </Card>
       </div>
 
+      {customerToDeactivate && (
+        <Modal label="Dar de baja al cliente" onClose={() => { if (!deactivateCustomer.isPending) setCustomerToDeactivate(null); }}>
+          <ModalPanel className="max-w-md space-y-4 p-4 sm:p-6">
+            <h2 className="text-xl font-semibold">Dar de baja a {customerToDeactivate.name}</h2>
+            <p className="text-sm">El cliente seguirá en el listado con su historial y quedará inhabilitado para nuevas ventas.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button autoFocus variant="outline" disabled={deactivateCustomer.isPending} onClick={() => setCustomerToDeactivate(null)}>Cancelar</Button>
+              <Button variant="destructive" disabled={deactivateCustomer.isPending} onClick={() => void confirmCustomerDeactivation()}>
+                {deactivateCustomer.isPending ? "Guardando…" : "Dar de baja"}
+              </Button>
+            </div>
+          </ModalPanel>
+        </Modal>
+      )}
+
+      {accountCustomer && <CustomerAccount customer={accountCustomer} onClose={() => setAccountCustomer(null)} />}
+
+      {dsiCustomer && <DsiCustomerDetail customer={dsiCustomer} onClose={() => setDsiCustomer(null)} />}
+
       {isCustomerModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(28,39,39,0.32)] p-4 backdrop-blur-sm sm:items-center">
-          <div className="w-full max-w-3xl rounded-[28px] border border-[var(--border)] bg-[rgba(248,251,248,0.98)] p-5 shadow-2xl">
+        <Modal label="Ficha del cliente" onClose={closeCustomerModal}>
+          <ModalPanel className="max-w-3xl p-3 sm:p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
@@ -796,6 +959,15 @@ export default function CustomersPage() {
                 <X className="h-5 w-5" />
               </Button>
             </div>
+
+            {editingCustomer?.inactive && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3">
+                <Badge variant="secondary">Baja</Badge>
+                <Button variant="outline" disabled={updateCustomer.isPending} onClick={() => void reactivateCustomer()}>
+                  Dar de alta
+                </Button>
+              </div>
+            )}
 
             <form className="mt-5 grid gap-4 md:grid-cols-2" onSubmit={handleCustomerSubmit}>
               <div className="space-y-2 md:col-span-2">
@@ -895,8 +1067,23 @@ export default function CustomersPage() {
                 />
               </div>
 
+              {renderProfileFields(contactProfileFields)}
+
+              <fieldset className="grid min-w-0 gap-4 rounded-xl border p-3 md:col-span-2 md:grid-cols-2">
+                <legend className="px-2 font-semibold">Datos comerciales</legend>
+                {renderProfileFields(commercialProfileFields)}
+                {renderProfileFields(numericProfileFields, true)}
+              </fieldset>
+
+              {editingCustomer && (
+                <p className="text-sm text-[var(--muted)] md:col-span-2">
+                  Alta {new Date(editingCustomer.createdAt).toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" })}
+                  {editingCustomer.createdByName && ` · Operador: ${editingCustomer.createdByName}`}
+                </p>
+              )}
+
               <div className="space-y-2 md:col-span-2">
-                <Label htmlFor="customer-notes">Notas</Label>
+                <Label htmlFor="customer-notes">Notas y observaciones de facturación</Label>
                 <Textarea
                   id="customer-notes"
                   value={customerForm.notes}
@@ -920,147 +1107,61 @@ export default function CustomersPage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
+          </ModalPanel>
+        </Modal>
       ) : null}
 
       {saleCustomer ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(28,39,39,0.32)] p-4 backdrop-blur-sm">
-          <div className="w-full max-w-6xl rounded-[28px] border border-[var(--border)] bg-[rgba(248,251,248,0.98)] p-5 shadow-2xl">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+
+        <Modal label="Nueva venta para cliente" onClose={() => { if (!createSale.isPending) closeSaleModal(); }}>
+          <ModalPanel className="max-w-5xl">
+            <div className="flex items-start justify-between gap-3 border-b px-4 py-4 sm:px-6">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
-                  Nueva venta
-                </p>
-                <h3 className="mt-2 text-2xl font-semibold text-[var(--foreground)]">
-                  {saleCustomer.name}
-                </h3>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {isInvoiceAProfile(saleCustomer) ? <Badge tooltip="Este cliente tiene un perfil fiscal habilitado para Factura A.">Factura A</Badge> : null}
-                  <Badge
-                    variant={isFiscalReady(saleCustomer) ? "success" : "warning"}
-                    tooltip={isFiscalReady(saleCustomer) ? "El cliente tiene los datos necesarios para emitir un comprobante fiscal." : "Faltan datos fiscales obligatorios antes de poder emitir el comprobante."}
-                  >
-                    {isFiscalReady(saleCustomer) ? "Datos fiscales completos" : "Datos incompletos"}
-                  </Badge>
-                  <Badge variant="outline" tooltip="Documento fiscal asociado al cliente seleccionado.">
-                    {saleCustomer.documentNumber
-                      ? `${documentTypeLabel(saleCustomer.documentType)} ${saleCustomer.documentNumber}`
-                      : "Sin documento"}
-                  </Badge>
-                </div>
+                <h2 className="text-xl font-semibold">Nueva venta</h2>
+                <p className="mt-1 break-words text-sm text-[var(--muted)]">{saleCustomer.name}</p>
               </div>
-              <div className="flex gap-2">
-                {!isFiscalReady(saleCustomer) ? (
-                  <Button
-                    variant="outline"
-                    className="gap-2"
-                    onClick={() => {
-                      closeSaleModal();
-                      openEditCustomerModal(saleCustomer);
-                    }}
-                  >
-                    <Pencil className="h-4 w-4" />
-                    Completar datos
-                  </Button>
-                ) : null}
-                <Button variant="ghost" size="icon" onClick={closeSaleModal} aria-label="Cerrar">
-                  <X className="h-5 w-5" />
-                </Button>
-              </div>
+              <Button variant="ghost" size="icon" onClick={closeSaleModal} disabled={createSale.isPending} aria-label="Cerrar venta">
+                <X className="h-5 w-5" />
+              </Button>
             </div>
 
-            {saleFiscalMessage ? (
-              <div className="mt-4 flex items-start gap-3 rounded-[20px] border border-[rgba(255,179,0,0.32)] bg-[rgba(255,179,0,0.14)] p-4 text-sm text-[#6f4a00]">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{saleFiscalMessage}</span>
-              </div>
-            ) : null}
+            <ol aria-label="Pasos de la venta" className="flex flex-wrap gap-2 px-4 pt-4 text-sm sm:px-6">
+              <li aria-current={saleStep === "products" ? "step" : undefined} className={saleStep === "products" ? "font-bold" : "text-[var(--muted)]"}>1. Productos</li>
+              <li aria-hidden="true">›</li>
+              <li aria-current={saleStep === "payment" ? "step" : undefined} className={saleStep === "payment" ? "font-bold" : "text-[var(--muted)]"}>2. Cobro y comprobante</li>
+            </ol>
 
-            <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-              <div className="space-y-3">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
-                  <Input
-                    value={productSearch}
-                    onChange={(event) => setProductSearch(event.target.value)}
-                    placeholder="Buscar producto por nombre o código"
-                    className="pl-11"
-                  />
-                </div>
-
-                <div className="max-h-[560px] overflow-y-auto rounded-[24px] border border-[var(--border)] bg-white/74">
-                  {productsQuery.isLoading ? (
-                    <div className="space-y-2 p-3">
-                      {Array.from({ length: 6 }).map((_, index) => (
-                        <Skeleton key={index} className="h-16" />
-                      ))}
-                    </div>
-                  ) : visibleProducts.length ? (
-                    visibleProducts.map((product) => (
-                      <div
-                        key={product.id}
-                        className="flex items-center justify-between gap-3 border-b border-[var(--border)]/70 p-3 last:border-b-0"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-[var(--foreground)]">
-                            {product.name}
-                          </p>
-                          <p className="mt-1 text-xs text-[var(--muted)]">
-                            Stock {product.stock} · {formatCurrency(product.price)}
-                          </p>
+            {saleStep === "products" ? (
+              <div className="grid min-w-0 gap-4 p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:px-6">
+                <section className="min-w-0 space-y-3">
+                  <Label htmlFor="customer-sale-product-search">Buscar producto</Label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
+                    <Input id="customer-sale-product-search" value={productSearch}
+                      onChange={event => setProductSearch(event.target.value)}
+                      placeholder="Nombre o código de barras" className="pl-11" />
+                  </div>
+                  <div className="max-h-64 overflow-y-auto overscroll-contain rounded-xl border md:max-h-[26rem]">
+                    {productsQuery.isLoading ? (
+                      <div className="space-y-2 p-3"><Skeleton className="h-12" /><Skeleton className="h-12" /></div>
+                    ) : visibleProducts.length ? visibleProducts.map(product => {
+                      const inCart = cart.find(item => item.product.id === product.id)?.quantity ?? 0;
+                      return (
+                        <div key={product.id} className="flex items-center justify-between gap-2 border-b p-3 last:border-b-0">
+                          <div className="min-w-0">
+                            <p className="break-words text-sm font-semibold">{product.name}</p>
+                            <p className="text-xs text-[var(--muted)]">{formatCurrency(product.price)} · {product.stock} en stock{inCart > 0 && ` · ${inCart} en carrito`}</p>
+                          </div>
+                          <Button variant="outline" onClick={() => addProduct(product)} disabled={inCart >= product.stock}
+                            aria-label={`Agregar ${product.name}`}><Plus className="h-4 w-4" /> Agregar</Button>
                         </div>
-                        <Button
-                          size="icon"
-                          variant="outline"
-                          aria-label={`Agregar ${product.name}`}
-                          onClick={() => addProduct(product)}
-                          disabled={product.stock <= 0}
-                        >
-                          <Plus className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="p-10 text-center text-sm text-[var(--muted)]">
-                      No se encontraron productos.
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-4 rounded-[24px] border border-[var(--border)] bg-white/78 p-4">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label htmlFor="sale-invoice-type">Comprobante</Label>
-                    <Select
-                      id="sale-invoice-type"
-                      value={invoiceType}
-                      onChange={(event) => setInvoiceType(event.target.value as InvoiceType)}
-                    >
-                      <option value="fiscal_ticket">Factura fiscal</option>
-                      <option value="consumer_final">Consumidor final</option>
-                    </Select>
+                      );
+                    }) : <p className="p-4 text-sm text-[var(--muted)]">No se encontraron productos.</p>}
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="sale-payment-method">Pago</Label>
-                    <Select
-                      id="sale-payment-method"
-                      value={paymentMethod}
-                      onChange={(event) =>
-                        setPaymentMethod(event.target.value as Exclude<PaymentMethod, "mixed">)
-                      }
-                    >
-                      {PAYMENT_METHODS.map((method) => (
-                        <option key={method.value} value={method.value}>
-                          {method.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="max-h-[340px] space-y-3 overflow-y-auto pr-1">
+                </section>
+                <section className="min-w-0 space-y-3">
+                  <h3 className="font-semibold">Carrito · {cartUnits} {cartUnits === 1 ? "unidad" : "unidades"}</h3>
+                <div className="space-y-2">
                   {cart.length ? (
                     cart.map((item) => (
                       <div
@@ -1069,7 +1170,7 @@ export default function CustomersPage() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-[var(--foreground)]">
+                            <p className="break-words text-sm font-semibold text-[var(--foreground)]">
                               {item.product.name}
                             </p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
@@ -1092,6 +1193,7 @@ export default function CustomersPage() {
                               variant="ghost"
                               className="h-8 w-8 rounded-xl"
                               aria-label={`Restar ${item.product.name}`}
+                              disabled={item.quantity <= 1}
                               onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
                             >
                               <Minus className="h-4 w-4" />
@@ -1104,6 +1206,7 @@ export default function CustomersPage() {
                               variant="ghost"
                               className="h-8 w-8 rounded-xl"
                               aria-label={`Sumar ${item.product.name}`}
+                              disabled={item.quantity >= item.product.stock}
                               onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
                             >
                               <Plus className="h-4 w-4" />
@@ -1121,37 +1224,83 @@ export default function CustomersPage() {
                     </div>
                   )}
                 </div>
-
-                <div className="border-t border-[var(--border)] pt-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-[var(--muted)]">Total</span>
-                    <span className="text-2xl font-semibold text-[var(--primary-strong)]">
-                      {formatCurrency(cartTotal)}
-                    </span>
-                  </div>
-                  <Button
-                    className="mt-4 w-full gap-2"
-                    onClick={() => void handleCreateSale()}
-                    disabled={!cart.length || createSale.isPending || Boolean(saleFiscalMessage)}
-                  >
-                    {createSale.isPending ? (
-                      "Creando venta..."
-                    ) : (
-                      <>
-                        <FileDown className="h-4 w-4" />
-                        Crear venta y descargar factura
-                      </>
-                    )}
-                  </Button>
-                  <div className="mt-3 flex items-center gap-2 text-xs text-[var(--muted)]">
-                    <ShoppingCart className="h-4 w-4" />
-                    <span>La factura se genera con los datos fiscales guardados del cliente.</span>
-                  </div>
-                </div>
+                </section>
               </div>
+            ) : (
+              <div className="grid min-w-0 gap-4 p-4 md:grid-cols-2 sm:px-6">
+                <fieldset disabled={createSale.isPending} className="min-w-0 space-y-3 rounded-xl border p-3">
+                  <legend className="px-1 font-semibold">Forma de cobro</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button variant={onAccount ? "outline" : "default"} aria-pressed={!onAccount} onClick={() => setOnAccount(false)}>Pago completo</Button>
+                    <Button variant={onAccount ? "default" : "outline"} aria-pressed={onAccount} onClick={() => setOnAccount(true)}>A cuenta</Button>
+                  </div>
+                  {onAccount && (
+                    <div className="space-y-2">
+                      <Label htmlFor="sale-initial-payment">Anticipo</Label>
+                      <Input id="sale-initial-payment" type="number" min={0} max={Math.round(cartTotal * 100) / 100} step={0.01}
+                        value={initialPayment} onChange={event => setInitialPayment(event.target.value)} aria-invalid={invalidAdvance} />
+                      {invalidAdvance ? <p role="alert" className="text-sm text-[var(--danger)]">Ingresá un importe entre cero y el total.</p>
+                        : <p className="text-sm">Saldo pendiente <strong>{formatCurrency(cartTotal - paidNow)}</strong></p>}
+                    </div>
+                  )}
+                  {(!onAccount || paidNow > 0) && (
+                    <div className="space-y-2">
+                      <Label htmlFor="sale-payment-method">{onAccount ? "Medio del anticipo" : "Medio de pago"}</Label>
+                      <Select id="sale-payment-method" value={paymentMethod}
+                        onChange={event => setPaymentMethod(event.target.value as Exclude<PaymentMethod, "mixed">)}>
+                        {PAYMENT_METHODS.map(method => <option key={method.value} value={method.value}>{method.label}</option>)}
+                      </Select>
+                    </div>
+                  )}
+                </fieldset>
+
+                <fieldset disabled={createSale.isPending} className="min-w-0 space-y-3 rounded-xl border p-3">
+                  <legend className="px-1 font-semibold">Comprobante</legend>
+                  {onAccount ? <p className="text-sm">Registro interno de venta a cuenta.</p> : (
+                    <>
+                      <Label htmlFor="sale-invoice-type">Tipo de comprobante</Label>
+                      <Select id="sale-invoice-type" value={invoiceType}
+                        onChange={event => setInvoiceType(event.target.value as InvoiceType)}>
+                        <option value="consumer_final">Ticket interno</option>
+                        <option value="fiscal_ticket">Factura fiscal</option>
+                      </Select>
+                      {saleFiscalMessage && (
+                        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                          <p>{saleFiscalMessage}</p>
+                          <Button variant="outline" className="mt-2" onClick={() => {
+                            closeSaleModal();
+                            openEditCustomerModal(saleCustomer);
+                          }}>Completar datos del cliente</Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </fieldset>
+              </div>
+            )}
+
+            <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t bg-white px-4 py-3 sm:px-6">
+              <div aria-live="polite">
+                <p className="text-sm text-[var(--muted)]">{cartUnits} {cartUnits === 1 ? "unidad" : "unidades"}</p>
+                <p className="text-xl font-semibold tabular-nums">{formatCurrency(cartTotal)}</p>
+              </div>
+              {saleStep === "products" ? (
+                <Button disabled={!cart.length} onClick={event => {
+                  event.currentTarget.closest("[tabindex='0']")?.scrollTo({ top: 0 });
+                  setSaleStep("payment");
+                }}>Continuar al cobro</Button>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" disabled={createSale.isPending} onClick={() => setSaleStep("products")}>Volver a productos</Button>
+                  <Button onClick={() => void handleCreateSale()}
+                    disabled={!cart.length || createSale.isPending || invalidAdvance || Boolean(saleFiscalMessage)}>
+                    {createSale.isPending ? "Guardando…" : onAccount ? "Registrar venta a cuenta" : invoiceType === "fiscal_ticket" ? "Cobrar y facturar" : "Confirmar cobro"}
+                  </Button>
+                </div>
+              )}
             </div>
-          </div>
-        </div>
+          </ModalPanel>
+        </Modal>
       ) : null}
     </AppShell>
   );
