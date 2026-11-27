@@ -1,4 +1,6 @@
 import { Request, Response } from 'express';
+import { createCategory, updateCategory } from '../services/categories.service';
+import { Category } from '../models/Category';
 import { productsService } from '../services/products.service';
 import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils/appError';
@@ -38,4 +40,20 @@ export const deleteProduct = asyncHandler(async (req: Request, res: Response) =>
   const businessId = assertUserBusiness(req);
   const result = await productsService.deleteProduct(businessId, req.params.id);
   res.status(200).json(result);
+});
+
+export const getProductCategories = asyncHandler(async (req: Request, res: Response) => {
+  const categories = await Category.find({ businessId: assertUserBusiness(req) })
+    .select('dsiId code name active').sort({ name: 1 });
+  res.status(200).json(categories);
+});
+
+export const createProductCategory = asyncHandler(async (req: Request, res: Response) => {
+  const category = await createCategory(assertUserBusiness(req), req.body.name);
+  res.status(201).json(category);
+});
+
+export const updateProductCategory = asyncHandler(async (req: Request, res: Response) => {
+  const category = await updateCategory(assertUserBusiness(req), req.params.id, req.body);
+  res.status(200).json(category);
 });

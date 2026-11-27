@@ -19,6 +19,10 @@ export function errorHandler(error: unknown, _req: Request, res: Response, _next
     });
   }
 
+  if (typeof error === 'object' && error !== null && (error as { type?: string }).type === 'entity.too.large') {
+    return res.status(413).json({ message: 'El archivo supera el tamaño máximo de 12 MB.' });
+  }
+
   console.error(error);
   return res.status(500).json({
     message: 'Internal server error',

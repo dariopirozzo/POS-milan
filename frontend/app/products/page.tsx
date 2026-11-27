@@ -1,4 +1,6 @@
 "use client";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { productSheet } from "@/lib/excel-sheets";
 
 import { matchesBarcode } from "@/lib/api/products";
 
@@ -23,7 +25,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useCreateProduct, useDeleteProduct, useProducts, useUpdateProduct } from "@/lib/hooks/use-products";
+import { useCreateProduct, useDeleteProduct, useProducts, useUpdateProduct, useProductCategories } from "@/lib/hooks/use-products";
 import { type CreateProductInput, type Product } from "@/lib/api";
 import { useUsbBarcodeScanner } from "@/lib/hooks/use-usb-barcode-scanner";
 import { matchesSearchTokens } from "@/lib/utils";
@@ -44,28 +46,19 @@ function buildScannedProduct(barcode: string): CreateProductInput {
     price: 0,
     cost: 0,
     stock: 0,
-    category: "general",
+    category: "",
     supplier: "",
     minimumStock: 10,
+    vatTreatment: 21,
   };
 }
 
 function categoryLabel(category?: string) {
-  switch (category) {
-    case "beverages":
-      return "Bebidas";
-    case "snacks":
-      return "Snacks";
-    case "cleaning":
-      return "Limpieza";
-    case "services":
-      return "Servicios";
-    default:
-      return "General";
+    return category?.trim() || "SIN RUBRO";
   }
-}
 
 export default function ProductsPage() {
+  const { data: categories = [] } = useProductCategories();
   const { data: products, isLoading, isError } = useProducts();
   const createProduct = useCreateProduct();
   const updateProduct = useUpdateProduct();
@@ -144,6 +137,7 @@ export default function ProductsPage() {
       [
         product.name,
         product.barcode ?? "",
+        ...(product.alternateBarcodes ?? []),
         product.supplier ?? "",
         product.category ?? "",
         categoryLabel(product.category),
@@ -230,19 +224,19 @@ export default function ProductsPage() {
   };
 
   const categoryOptions = useMemo(() => {
-    const categories = new Map<string, string>();
+    const options = new Map(categories.map((category) => [category.name, category.name]));
 
     for (const product of products ?? []) {
-      const category = product.category?.trim() || "general";
-      categories.set(category, categoryLabel(category));
+      const category = product.category?.trim() || "SIN RUBRO";
+      options.set(category, categoryLabel(category));
     }
 
-    return [...categories.entries()].sort((a, b) => a[1].localeCompare(b[1], "es"));
-  }, [products]);
+    return [...options.entries()].sort((a, b) => a[1].localeCompare(b[1], "es"));
+  }, [products, categories]);
 
   const filteredProducts = useMemo(() => {
     return (products ?? []).filter((product) => {
-      const category = product.category?.trim() || "general";
+      const category = product.category?.trim() || "SIN RUBRO";
       const matchesCategory = categoryFilter === "all" || category === categoryFilter;
 
       if (!matchesCategory) {
@@ -257,6 +251,7 @@ export default function ProductsPage() {
         search,
         product.name,
         product.barcode ?? "",
+        ...(product.alternateBarcodes ?? []),
         product.supplier ?? "",
         category,
         categoryLabel(category),
@@ -288,6 +283,14 @@ export default function ProductsPage() {
                   </p>
                 </div>
               </div>
+              <ExcelExport
+                label="Exportar atención"
+                options={{
+                  fileName: "productos-atencion",
+                  disabled: isLoading || isError,
+                  sheets: () => [productSheet(lowStockSearchResults)],
+                }}
+              />
               <Button asChild className="bg-[#6552ad] hover:bg-[#554498]">
                 <Link href="/products/new"><PackagePlus className="h-4 w-4" />Agregar producto</Link>
               </Button>
@@ -575,11 +578,13 @@ export default function ProductsPage() {
                   ? {
                       name: scannerModal.product.name,
                       barcode: scannerModal.product.barcode ?? "",
+                      alternateBarcodes: scannerModal.product.alternateBarcodes ?? [],
                       price: scannerModal.product.price,
                       cost: scannerModal.product.cost,
                       stock: scannerModal.product.stock,
-                      category: scannerModal.product.category ?? "general",
+                      category: scannerModal.product.category ?? "SIN RUBRO",
                       supplier: scannerModal.product.supplier ?? "",
+                      supplierId: scannerModal.product.supplierId,
                       minimumStock: scannerModal.product.minimumStock,
                       vatTreatment: scannerModal.product.vatTreatment,
                     }

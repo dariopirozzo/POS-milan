@@ -8,9 +8,28 @@ const withPWA = withPWAInit({
   skipWaiting: true,
 });
 
+const apiProxyTarget =
+  process.env.LOCAL_API_PROXY_TARGET ||
+  (process.env.NODE_ENV === "development"
+    ? "http://127.0.0.1:4001"
+    : undefined);
+const tunnelOrigin = process.env.LOCAL_TUNNEL_ORIGIN;
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   outputFileTracingRoot: process.cwd(),
+  allowedDevOrigins: tunnelOrigin ? [new URL(tunnelOrigin).hostname] : [],
+  experimental: apiProxyTarget ? { proxyClientMaxBodySize: "32mb" } : undefined,
+  async rewrites() {
+    return apiProxyTarget
+      ? [
+          {
+            source: "/api/:path*",
+            destination: `${apiProxyTarget.replace(/\/$/, "")}/:path*`,
+          },
+        ]
+      : [];
+  },
 };
 
 export default withPWA(nextConfig);

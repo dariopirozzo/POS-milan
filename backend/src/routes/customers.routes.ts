@@ -7,6 +7,8 @@ import {
   getCustomer,
   getCustomerDsiHistory,
   getCustomerAccount,
+  getCustomerSalesCommission,
+  recordCustomerAccountReceipt,
   listCustomers,
   updateCustomer,
 } from '../controllers/customers.controller';
@@ -72,6 +74,16 @@ const updateCustomerSchema = z.object({
 router.use(authMiddleware);
 
 router.get('/', validate(listCustomersSchema), listCustomers);
+router.get('/commission', validate(z.object({
+  body: z.object({}),
+  params: z.object({}),
+  query: z.object({
+    from: z.string().date().optional(),
+    to: z.string().date().optional(),
+  }).refine(query => !query.from || !query.to || query.from <= query.to, {
+    message: 'La fecha inicial debe ser anterior o igual a la final',
+  }),
+})), getCustomerSalesCommission);
 router.get('/:id/dsi', validate(customerIdSchema.extend({
   query: z.object({
     series: z.enum(['ventas', 'recibos']).optional(),
@@ -79,6 +91,15 @@ router.get('/:id/dsi', validate(customerIdSchema.extend({
   }),
 })), getCustomerDsiHistory);
 router.get('/:id/account', validate(customerIdSchema), getCustomerAccount);
+router.post('/:id/account-receipts', validate(customerIdSchema.extend({
+  body: z.object({
+    source: z.enum(['milan', 'dsi']),
+    sourceId: z.string().min(1).max(30),
+    reference: z.string().uuid(),
+    method: z.enum(['cash', 'transfer', 'credit_card', 'debit_card']),
+    amount: z.number().finite().min(0.01),
+  }),
+})), recordCustomerAccountReceipt);
 router.get('/:id', validate(customerIdSchema), getCustomer);
 router.post('/', validate(createCustomerSchema), createCustomer);
 router.put('/:id', validate(updateCustomerSchema), updateCustomer);

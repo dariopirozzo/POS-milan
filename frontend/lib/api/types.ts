@@ -10,6 +10,7 @@ export type Product = {
   stock: number;
   category?: string;
   supplier?: string;
+  supplierId?: string | null;
   minimumStock: number;
   soldCount: number;
   vatTreatment?: VatTreatment | null;
@@ -171,6 +172,7 @@ export type SaleSummary = {
   invoiceType: InvoiceType;
   paymentMethod: PaymentMethod;
   paymentBreakdown: PaymentAllocation[];
+  initialPayment?: number | null;
   itemCount: number;
   ticketStatus: TicketStatus;
   billingStatus: BillingStatus;
@@ -193,6 +195,14 @@ export type SaleDetailItem = {
 };
 
 export type SaleDetail = SaleSummary & {
+  accountReceipts?: Array<{
+    reference: string;
+    method: SinglePaymentMethod;
+    amount: number;
+    sessionId: string;
+    userId: string;
+    createdAt: string;
+  }>;
   items: SaleDetailItem[];
 };
 
@@ -390,6 +400,7 @@ export type Customer = {
   purchasesCount: number;
   invoiceACount: number;
   totalSpent: number;
+  outstandingBalance: number;
   lastPurchaseAt: string | null;
   createdAt: string;
   updatedAt: string;

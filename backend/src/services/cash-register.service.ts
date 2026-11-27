@@ -168,7 +168,7 @@ export class CashRegisterService {
     return { cutoff: cutoff.toISOString(), closedCount: closedIds.length, closedIds };
   }
 
-  async getSummaryByRange(businessId: string, from: string, to: string) {
+  async getSummaryByRange(businessId: string, from: string, to: string, entryLimit?: number) {
     const { start, end } = salesHistoryRange(from, to);
     const businessObjectId = new Types.ObjectId(businessId);
 
@@ -248,14 +248,14 @@ export class CashRegisterService {
         $or: [{ status: 'completed' }, { status: { $exists: false } }],
       })
         .sort({ createdAt: -1 })
-        .limit(50)
+        .limit(entryLimit ?? 50)
         .select('_id createdAt total initialPayment paymentMethod ticketNumber'),
       Sale.aggregate([
         { $match: { businessId: businessObjectId, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
         { $unwind: '$accountReceipts' },
         { $match: { 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
         { $sort: { 'accountReceipts.createdAt': -1 } },
-        { $limit: 50 },
+        { $limit: entryLimit ?? 50 },
         { $project: { ticketNumber: 1, receipt: '$accountReceipts' } },
       ]),
       CashRegisterSession.find({
@@ -265,7 +265,7 @@ export class CashRegisterService {
         $or: [{ closedAt: null }, { closedAt: { $gte: start } }],
       })
         .sort({ openedAt: -1 })
-        .limit(20)
+        .limit(entryLimit ?? 20)
         .select('_id openedAt openingCash openedByUserId'),
       CashRegisterSession.aggregate([
         { $match: { businessId: businessObjectId } },
@@ -283,7 +283,7 @@ export class CashRegisterService {
             payment: '$supplierPayments',
           },
         },
-        { $limit: 50 },
+        { $limit: entryLimit ?? 50 },
       ]),
       CashRegisterSession.find({
         businessId: businessObjectId,
@@ -291,7 +291,7 @@ export class CashRegisterService {
         closedAt: { $gte: start, $lte: end },
       })
         .sort({ closedAt: -1, openedAt: -1 })
-        .limit(100),
+        .limit(entryLimit ?? 100),
       summarizeHistoricalCash(businessObjectId, from, to),
       CashRegisterSession.aggregate([
         { $match: { businessId: businessObjectId, status: 'closed', closedAt: { $gte: start, $lte: end }, actualCash: { $type: 'number' } } },
@@ -357,7 +357,7 @@ export class CashRegisterService {
       })),
     ]
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, 50);
+      .slice(0, entryLimit ?? 50);
 
     const expenseEntries = recentSupplierPayments.map((row) => ({
       id: String(row.payment?.id ?? `${row.sessionId}`),

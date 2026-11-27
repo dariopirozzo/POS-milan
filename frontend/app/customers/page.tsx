@@ -1,9 +1,12 @@
 "use client";
+import { customerSheet } from "@/lib/excel-sheets";
 
 import { useMemo, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Minus,
   Pencil,
+  Percent,
   Plus,
   ReceiptText,
   Search,
@@ -15,7 +18,6 @@ import {
 import { toast } from "sonner";
 
 import { CustomerAccount } from "@/components/customer-account";
-import { DsiCustomerDetail } from "@/components/dsi-customer-detail";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -58,6 +60,7 @@ import {
 import { useProducts } from "@/lib/hooks/use-products";
 import { useCreateSale, useRetrySaleBilling, useSales } from "@/lib/hooks/use-sales";
 import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
+import { apiRequest } from "@/lib/api/client";
 import { formatCurrency } from "@/lib/utils";
 
 const DOCUMENT_TYPES = [
@@ -125,7 +128,6 @@ type CustomerCartItem = {
   price: number;
 };
 
-type FiscalFilter = "all" | "invoice_a" | "complete" | "missing";
 type SalesFilter = "all" | "with_sales" | "without_sales";
 
 const EMPTY_CUSTOMERS: Customer[] = [];
@@ -210,6 +212,11 @@ function productMatchesSearch(product: Product, search: string) {
     .includes(needle);
 }
 
+function isSaphirusProduct(product: Product) {
+  return [product.supplier, product.name, product.category]
+    .some((value) => value?.toLocaleLowerCase("es").includes("saphirus"));
+}
+
 function customerToForm(customer: Customer): CustomerFormState {
   return {
     name: customer.name,
@@ -282,7 +289,6 @@ export default function CustomersPage() {
   const [onAccount, setOnAccount] = useState(false);
   const [initialPayment, setInitialPayment] = useState("0");
   const [saleReference, setSaleReference] = useState("");
-  const [dsiCustomer, setDsiCustomer] = useState<Customer | null>(null);
   const productsQuery = useProducts();
   const createCustomer = useCreateCustomer();
   const updateCustomer = useUpdateCustomer();
@@ -292,8 +298,10 @@ export default function CustomersPage() {
   const salesQuery = useSales(100);
 
   const [search, setSearch] = useState("");
-  const [fiscalFilter, setFiscalFilter] = useState<FiscalFilter>("all");
   const [salesFilter, setSalesFilter] = useState<SalesFilter>("all");
+  const [customersTab, setCustomersTab] = useState<"customers" | "sales" | "pending-invoices">("customers");
+  const [commissionFrom, setCommissionFrom] = useState("");
+  const [commissionTo, setCommissionTo] = useState("");
   const [customerForm, setCustomerForm] = useState<CustomerFormState>(emptyCustomerForm);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
@@ -301,16 +309,48 @@ export default function CustomersPage() {
   const [saleCustomer, setSaleCustomer] = useState<Customer | null>(null);
   const [productSearch, setProductSearch] = useState("");
   const [cart, setCart] = useState<CustomerCartItem[]>([]);
+  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [invoiceType, setInvoiceType] = useState<InvoiceType>("fiscal_ticket");
   const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, "mixed">>("cash");
 
   const customers = customersQuery.data ?? EMPTY_CUSTOMERS;
   const products = productsQuery.data ?? EMPTY_PRODUCTS;
+  const commissionQuery = useQuery<{
+    percentage: number;
+    salesTotal: number;
+    commission: number;
+    salesCount: number;
+    units: number;
+    from: string;
+    to: string;
+    sales: Array<{
+      id: string;
+      customerId: string;
+      customerName: string;
+      createdAt: string;
+      ticketNumber: number | null;
+      total: number;
+      paid: number;
+      balance: number;
+      billingStatus: "not_applicable" | "pending" | "billed";
+      invoiceType: "consumer_final" | "fiscal_ticket";
+      voucherType: number | null;
+      voucherNumber: number | null;
+    }>;
+  }>({
+    queryKey: ["customers", "commission", commissionFrom, commissionTo],
+    queryFn: () => apiRequest(
+      `/customers/commission?${new URLSearchParams({
+        ...(commissionFrom ? { from: commissionFrom } : {}),
+        ...(commissionTo ? { to: commissionTo } : {}),
+      })}`,
+    ),
+  });
   const pendingCustomerInvoices = useMemo(
     () =>
       (salesQuery.data ?? []).filter(
         (sale) =>
-          sale.status === "pending_billing" &&
           sale.invoiceType === "fiscal_ticket" &&
           sale.billingStatus === "pending" &&
           Boolean(sale.customer),
@@ -333,18 +373,6 @@ export default function CustomersPage() {
           return false;
         }
 
-        if (fiscalFilter === "invoice_a" && !isInvoiceAProfile(customer)) {
-          return false;
-        }
-
-        if (fiscalFilter === "complete" && !isFiscalReady(customer)) {
-          return false;
-        }
-
-        if (fiscalFilter === "missing" && isFiscalReady(customer)) {
-          return false;
-        }
-
         if (salesFilter === "with_sales" && customer.purchasesCount === 0) {
           return false;
         }
@@ -355,14 +383,14 @@ export default function CustomersPage() {
 
         return true;
       }),
-    [customers, fiscalFilter, salesFilter, search],
+    [customers, salesFilter, search],
   );
 
   const visibleProducts = useMemo(
     () =>
       products
-        .filter((product) => productMatchesSearch(product, productSearch))
-        .slice(0, 10),
+        .filter(isSaphirusProduct)
+        .filter((product) => productMatchesSearch(product, productSearch)),
     [productSearch, products],
   );
 
@@ -376,7 +404,7 @@ export default function CustomersPage() {
   const invalidAdvance = onAccount && (!Number.isFinite(paidNow) || paidNow < 0 || paidNow > Math.round(cartTotal * 100) / 100);
 
   const saleFiscalMessage =
-    saleCustomer && !onAccount && invoiceType === "fiscal_ticket" && !isFiscalReady(saleCustomer)
+    saleCustomer && invoiceType === "fiscal_ticket" && !isFiscalReady(saleCustomer)
       ? "Completá documento, condición IVA y domicilio fiscal antes de facturar a nombre del cliente."
       : null;
 
@@ -543,6 +571,12 @@ export default function CustomersPage() {
     );
   };
 
+  const updatePrice = (productId: string, price: number) => {
+    setCart((current) => current.map((item) =>
+      item.product.id === productId ? { ...item, price } : item,
+    ));
+  };
+
   const removeFromCart = (productId: string) => {
     setCart((current) => current.filter((item) => item.product.id !== productId));
   };
@@ -567,7 +601,7 @@ export default function CustomersPage() {
         customerId: saleCustomer.id,
         clientReference: saleReference,
         ...(onAccount ? { initialPayment: paidNow } : {}),
-        invoiceType: onAccount ? "consumer_final" : invoiceType,
+        invoiceType,
         paymentMethod,
         printRequested: true,
         items: cart.map((item) => ({
@@ -585,7 +619,14 @@ export default function CustomersPage() {
             "La factura quedó pendiente. No se descontó stock ni se confirmó la venta.",
         );
       } else if (onAccount) {
-        toast.success("Venta a cuenta registrada.");
+        if (result.sale.invoiceType === "fiscal_ticket") {
+          try {
+            await downloadSaleReceiptPdf(result.sale);
+          } catch {
+            toast.warning("Venta registrada. Podés descargar la factura desde Historial de ventas.");
+          }
+        }
+        toast.success(`Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`);
       } else {
         try {
           await downloadSaleReceiptPdf(result.sale);
@@ -601,6 +642,11 @@ export default function CustomersPage() {
 
   return (
     <AppShell
+      excelExport={{
+        fileName: "clientes",
+        disabled: customersQuery.isPending || customersQuery.isError,
+        sheets: () => [customerSheet(filteredCustomers)],
+      }}
       title="Clientes"
       subtitle="Relaciones, datos fiscales e historial comercial"
       headerVariant="customers"
@@ -608,19 +654,196 @@ export default function CustomersPage() {
       headerBadgeTooltip="Cantidad total de clientes registrados en la base, sin considerar los filtros aplicados al listado."
     >
       <div className="space-y-5">
-        {pendingCustomerInvoices.length ? (
+        <Card className="overflow-hidden border-[rgba(48,89,75,0.32)] bg-[linear-gradient(120deg,var(--eucalyptus-soft),white_58%,var(--cream-soft))]">
+          <CardContent className="p-4 sm:p-5">
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--success)] text-white">
+                  <Percent className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold">Comisión ventas de Clientes</h2>
+                  </div>
+                  {commissionQuery.isPending ? (
+                    <p className="mt-1 text-sm text-[var(--muted)]">Calculando ventas del período…</p>
+                  ) : commissionQuery.isError ? (
+                    <p className="mt-1 text-sm text-[var(--danger)]">No se pudo calcular la comisión.</p>
+                  ) : (
+                    <>
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        Ventas realizadas desde Clientes: {formatCurrency(commissionQuery.data.salesTotal)}
+                      </p>
+                      <p className="text-xs text-[var(--muted)]">
+                        {commissionQuery.data.salesCount} ventas · {commissionQuery.data.units} unidades · Puesto de venta 012
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="space-y-1">
+                  <Label htmlFor="commission-from" className="text-xs">Desde</Label>
+                  <Input id="commission-from" className="h-10 w-36 bg-white" type="date" value={commissionFrom} max={commissionTo || undefined} onChange={event => setCommissionFrom(event.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="commission-to" className="text-xs">Hasta</Label>
+                  <Input id="commission-to" className="h-10 w-36 bg-white" type="date" value={commissionTo} min={commissionFrom || undefined} onChange={event => setCommissionTo(event.target.value)} />
+                </div>
+                <div className="rounded-xl bg-white px-4 py-2 text-right shadow-[var(--shadow-sm)]">
+                  <p className="text-xs font-semibold text-[var(--muted)]">Comisión acumulada</p>
+                  <p className="text-2xl font-bold text-[var(--success)]">{commissionQuery.data ? formatCurrency(commissionQuery.data.commission) : "—"}</p>
+                  {commissionQuery.data && (
+                    <p className="text-xs text-[var(--muted)]">
+                      {(commissionFrom || commissionTo) ? "Período filtrado" : "Mes actual"}
+                      {" · "}{new Date(`${commissionQuery.data.from}T12:00:00-03:00`).toLocaleDateString("es-AR")} a {new Date(`${commissionQuery.data.to}T12:00:00-03:00`).toLocaleDateString("es-AR")}
+                    </p>
+                  )}
+                </div>
+                {(commissionFrom || commissionTo) && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => {
+                    setCommissionFrom("");
+                    setCommissionTo("");
+                  }}>
+                    Limpiar
+                  </Button>
+                )}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <div className="flex w-fit rounded-2xl border bg-white p-1 shadow-[var(--shadow-sm)]">
+          <button
+            type="button"
+            className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "customers" ? "bg-[var(--primary-strong)] text-white" : "text-[var(--muted)]"}`}
+            onClick={() => setCustomersTab("customers")}
+          >
+            Clientes
+          </button>
+          <button
+            type="button"
+            className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "sales" ? "bg-[var(--primary-strong)] text-white" : "text-[var(--muted)]"}`}
+            onClick={() => setCustomersTab("sales")}
+          >
+            Ventas del mes
+            {commissionQuery.data && <span className="ml-2 rounded-full bg-black/10 px-2 py-0.5 text-xs">{commissionQuery.data.salesCount}</span>}
+          </button>
+          <button
+            type="button"
+            className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "pending-invoices" ? "bg-[var(--tertiary)] text-[#402800]" : "text-[var(--muted)]"}`}
+            onClick={() => setCustomersTab("pending-invoices")}
+          >
+            Facturas pendientes
+            {pendingCustomerInvoices.length > 0 && (
+              <span className="ml-2 rounded-full bg-white/70 px-2 py-0.5 text-xs">{pendingCustomerInvoices.length}</span>
+            )}
+          </button>
+        </div>
+
+        {customersTab === "sales" && (
+          <Card className="overflow-hidden border-[var(--whole-wheat)] bg-white/95">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <CardDescription>Puesto de venta 012</CardDescription>
+                  <CardTitle>Ventas a clientes</CardTitle>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    {commissionQuery.data
+                      ? `${new Date(`${commissionQuery.data.from}T12:00:00-03:00`).toLocaleDateString("es-AR")} al ${new Date(`${commissionQuery.data.to}T12:00:00-03:00`).toLocaleDateString("es-AR")}`
+                      : "Cargando período…"}
+                  </p>
+                </div>
+                <Badge variant="outline">{commissionQuery.data?.salesCount ?? 0} ventas</Badge>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {commissionQuery.isPending ? (
+                <div className="space-y-2"><Skeleton className="h-14" /><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
+              ) : !commissionQuery.data?.sales.length ? (
+                <div className="rounded-2xl border border-dashed p-10 text-center">
+                  <p className="font-semibold">No hay ventas a clientes en este período.</p>
+                  <p className="mt-2 text-sm text-[var(--muted)]">Las nuevas ventas creadas desde Clientes aparecerán acá.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border">
+                  <Table className="min-w-[900px] [&_td]:py-4 [&_th]:py-4">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Fecha</TableHead>
+                        <TableHead>Cliente</TableHead>
+                        <TableHead>Venta / comprobante</TableHead>
+                        <TableHead className="text-right">Total</TableHead>
+                        <TableHead className="text-right">Cobrado</TableHead>
+                        <TableHead className="text-right">Saldo</TableHead>
+                        <TableHead className="text-right">Cuenta</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {commissionQuery.data.sales.map(sale => {
+                        const customer = customers.find(item => item.id === sale.customerId);
+                        const document = sale.voucherType && sale.voucherNumber
+                          ? `Factura ${sale.voucherType === 1 ? "A" : sale.voucherType === 6 ? "B" : sale.voucherType === 11 ? "C" : sale.voucherType} ${String(sale.voucherNumber).padStart(8, "0")}`
+                          : sale.invoiceType === "fiscal_ticket" ? "Factura pendiente" : "Registro interno";
+                        return (
+                          <TableRow key={sale.id}>
+                            <TableCell>
+                              <span className="whitespace-nowrap text-sm">
+                                {new Date(sale.createdAt).toLocaleString("es-AR", {
+                                  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+                                  timeZone: "America/Argentina/Buenos_Aires",
+                                })}
+                              </span>
+                            </TableCell>
+                            <TableCell className="font-semibold">{sale.customerName}</TableCell>
+                            <TableCell>
+                              <div>Venta #{sale.ticketNumber ?? sale.id.slice(-6)}</div>
+                              <div className="mt-1 text-xs text-[var(--muted)]">{document}</div>
+                            </TableCell>
+                            <TableCell className="text-right font-semibold">{formatCurrency(sale.total)}</TableCell>
+                            <TableCell className="text-right">{formatCurrency(sale.paid)}</TableCell>
+                            <TableCell className="text-right">
+                              <Badge variant={sale.balance > 0 ? "destructive" : "success"} className="tabular-nums">
+                                {formatCurrency(sale.balance)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button size="sm" variant="outline" disabled={!customer} onClick={() => customer && setAccountCustomer(customer)}>
+                                Ver cuenta
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {customersTab === "pending-invoices" && (
           <Card className="border-[rgba(255,179,0,0.32)] bg-[rgba(255,179,0,0.08)]">
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <CardDescription>Atención</CardDescription>
                   <CardTitle>Facturas pendientes</CardTitle>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    Ventas de Clientes que todavía no tienen un comprobante autorizado por ARCA.
+                  </p>
                 </div>
                 <Badge variant="warning" tooltip="Facturas que todavía no fueron autorizadas por ARCA y requieren revisión o reintento.">{pendingCustomerInvoices.length} pendientes</Badge>
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              {pendingCustomerInvoices.map((sale) => {
+              {!pendingCustomerInvoices.length ? (
+                <div className="rounded-2xl border border-dashed border-[rgba(255,179,0,0.35)] bg-white/70 p-10 text-center">
+                  <p className="font-semibold">No hay facturas pendientes.</p>
+                  <p className="mt-2 text-sm text-[var(--muted)]">Todas las facturas de Clientes autorizadas están al día.</p>
+                </div>
+              ) : pendingCustomerInvoices.map((sale) => {
                 const customer = sale.customer
                   ? customers.find((entry) => entry.id === sale.customer?.id) ?? null
                   : null;
@@ -649,7 +872,9 @@ export default function CustomersPage() {
                         {sale.billingError || "ARCA todavía no autorizó esta factura."}
                       </p>
                       <p className="mt-1 text-xs text-[var(--muted)]">
-                        La venta no descontó stock ni impactó caja.
+                        {sale.status === "pending_billing"
+                          ? "La venta no descontó stock ni impactó caja."
+                          : "La venta ya estaba registrada; falta completar la autorización fiscal."}
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2 lg:justify-end">
@@ -672,8 +897,8 @@ export default function CustomersPage() {
                       >
                         <ReceiptText className="h-4 w-4" />
                         {retrySaleBilling.isPending && retrySaleBilling.variables === sale.id
-                          ? "Reintentando..."
-                          : "Reintentar"}
+                          ? "Generando..."
+                          : "Generar factura"}
                       </Button>
                     </div>
                   </div>
@@ -681,9 +906,9 @@ export default function CustomersPage() {
               })}
             </CardContent>
           </Card>
-        ) : null}
+        )}
 
-        <Card className="border-[var(--whole-wheat)] bg-white/95">
+        {customersTab === "customers" && <Card className="border-[var(--whole-wheat)] bg-white/95">
           <CardHeader className="pb-3">
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -702,7 +927,7 @@ export default function CustomersPage() {
                   Agregar cliente
                 </Button>
               </div>
-              <div className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.75fr)]">
+              <div className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.45fr)]">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
                   <Input
@@ -712,16 +937,6 @@ export default function CustomersPage() {
                     className="pl-11"
                   />
                 </div>
-                <Select
-                  aria-label="Filtro fiscal"
-                  value={fiscalFilter}
-                  onChange={(event) => setFiscalFilter(event.target.value as FiscalFilter)}
-                >
-                  <option value="all">Todos los perfiles</option>
-                  <option value="invoice_a">Perfil Factura A</option>
-                  <option value="complete">Datos fiscales completos</option>
-                  <option value="missing">Datos incompletos</option>
-                </Select>
                 <Select
                   aria-label="Filtro de ventas"
                   value={salesFilter}
@@ -763,8 +978,10 @@ export default function CustomersPage() {
                         <p className="mt-0.5 font-semibold">{customer.purchasesCount}</p>
                       </div>
                       <div className="rounded-xl bg-[var(--background)] p-2.5 text-center">
-                        <p className="text-xs text-[var(--muted)]">Facturas A</p>
-                        <p className="mt-0.5 font-semibold">{customer.invoiceACount}</p>
+                        <p className="text-xs text-[var(--muted)]">Saldo Milan</p>
+                        <Badge variant={customer.outstandingBalance > 0 ? "destructive" : "success"} className="mt-0.5 tabular-nums">
+                          {formatCurrency(customer.outstandingBalance)}
+                        </Badge>
                       </div>
                     </div>
 
@@ -778,10 +995,7 @@ export default function CustomersPage() {
                         <ReceiptText className="h-4 w-4" />
                         Nueva venta
                       </Button>
-                      <Button variant="outline" onClick={() => setAccountCustomer(customer)}>Cuenta</Button>
-                      {customer.dsiId != null && (
-                        <Button variant="outline" onClick={() => setDsiCustomer(customer)}>Detalle</Button>
-                      )}
+                      <Button variant="outline" onClick={() => setAccountCustomer(customer)}>Ver cuenta</Button>
                       <Button
                         variant="outline"
                         aria-label={`Editar ${customer.name}`}
@@ -811,22 +1025,23 @@ export default function CustomersPage() {
             </div>
 
             <div className="hidden overflow-hidden rounded-[24px] border border-[var(--border)] bg-white/76 lg:block">
-              <div className="max-w-full overflow-x-auto overscroll-x-contain">
-                <Table className="min-w-[920px]">
+              <div className="w-full">
+                <Table className="w-full table-fixed [&_td]:px-2.5 [&_td]:py-3 [&_th]:px-2.5 [&_th]:py-3">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Nombre</TableHead>
-                      <TableHead>Email</TableHead>
-                      <TableHead className="text-center">Cantidad de ventas</TableHead>
-                      <TableHead className="text-center">Cantidad Facturas A</TableHead>
-                      <TableHead className="text-right">Acciones</TableHead>
+                      <TableHead className="w-[25%]">Nombre</TableHead>
+                      <TableHead className="w-[16%]">Email</TableHead>
+                      <TableHead className="w-[14%] text-center">Cantidad de ventas</TableHead>
+                      <TableHead className="w-[15%] text-center">Saldo pendiente</TableHead>
+                      <TableHead className="w-[14%] text-center">Crear venta</TableHead>
+                      <TableHead className="w-[16%] text-right">Acciones</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {customersQuery.isLoading ? (
                       Array.from({ length: 6 }).map((_, index) => (
                         <TableRow key={index}>
-                          <TableCell colSpan={5}>
+                          <TableCell colSpan={6}>
                             <Skeleton className="h-12" />
                           </TableCell>
                         </TableRow>
@@ -856,20 +1071,33 @@ export default function CustomersPage() {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <span className="text-sm text-[var(--secondary)]">
+                            <span className="block break-all text-sm text-[var(--secondary)]">
                               {customer.email || "Sin email"}
                             </span>
                           </TableCell>
                           <TableCell className="text-center font-semibold">
                             {customer.purchasesCount}
                           </TableCell>
-                          <TableCell className="text-center font-semibold text-[var(--foreground)]">
-                            {customer.invoiceACount}
+                          <TableCell className="text-center">
+                            <Badge variant={customer.outstandingBalance > 0 ? "destructive" : "success"} className="tabular-nums">
+                              {formatCurrency(customer.outstandingBalance)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <Button
+                              size="sm"
+                              className="whitespace-nowrap"
+                              aria-label={`Agregar venta para ${customer.name}`}
+                              onClick={() => openSaleModal(customer)}
+                              disabled={Boolean(customer.inactive)}
+                            >
+                              <ReceiptText className="h-4 w-4" />
+                              Crear venta
+                            </Button>
                           </TableCell>
                           <TableCell>
-                            <div className="flex flex-wrap justify-end gap-2">
-                              <Button variant="outline" onClick={() => setAccountCustomer(customer)}>Cuenta</Button>
-                              {customer.dsiId != null && <Button variant="outline" onClick={() => setDsiCustomer(customer)}>Detalle</Button>}
+                            <div className="flex items-center justify-end gap-1.5">
+                              <Button size="sm" variant="outline" className="px-2" onClick={() => setAccountCustomer(customer)}>Cuenta</Button>
                               <Button
                                 size="icon"
                                 variant="outline"
@@ -878,15 +1106,6 @@ export default function CustomersPage() {
                                 onClick={() => openEditCustomerModal(customer)}
                               >
                                 <Pencil className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                title="Nueva venta"
-                                aria-label={`Nueva venta para ${customer.name}`}
-                                onClick={() => openSaleModal(customer)}
-                                disabled={Boolean(customer.inactive)}
-                              >
-                                <ReceiptText className="h-4 w-4" />
-                                Nueva venta
                               </Button>
                               <Button
                                 size="icon"
@@ -904,7 +1123,7 @@ export default function CustomersPage() {
                       ))
                     ) : (
                       <TableRow>
-                        <TableCell colSpan={5}>
+                        <TableCell colSpan={6}>
                           <div className="py-14 text-center">
                             <p className="text-base font-semibold text-[var(--foreground)]">
                               No hay clientes para esos filtros
@@ -921,7 +1140,7 @@ export default function CustomersPage() {
               </div>
             </div>
           </CardContent>
-        </Card>
+        </Card>}
       </div>
 
       {customerToDeactivate && (
@@ -939,9 +1158,17 @@ export default function CustomersPage() {
         </Modal>
       )}
 
-      {accountCustomer && <CustomerAccount customer={accountCustomer} onClose={() => setAccountCustomer(null)} />}
-
-      {dsiCustomer && <DsiCustomerDetail customer={dsiCustomer} onClose={() => setDsiCustomer(null)} />}
+      {accountCustomer && (
+        <CustomerAccount
+          customer={accountCustomer}
+          onClose={() => setAccountCustomer(null)}
+          onNewSale={() => {
+            const selectedCustomer = accountCustomer;
+            setAccountCustomer(null);
+            openSaleModal(selectedCustomer);
+          }}
+        />
+      )}
 
       {isCustomerModalOpen ? (
         <Modal label="Ficha del cliente" onClose={closeCustomerModal}>
@@ -1135,6 +1362,9 @@ export default function CustomersPage() {
               <div className="grid min-w-0 gap-4 p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:px-6">
                 <section className="min-w-0 space-y-3">
                   <Label htmlFor="customer-sale-product-search">Buscar producto</Label>
+                  <p className="-mt-2 text-xs text-[var(--muted)]">
+                    {visibleProducts.length} productos Saphirus disponibles
+                  </p>
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
                     <Input id="customer-sale-product-search" value={productSearch}
@@ -1156,7 +1386,7 @@ export default function CustomersPage() {
                             aria-label={`Agregar ${product.name}`}><Plus className="h-4 w-4" /> Agregar</Button>
                         </div>
                       );
-                    }) : <p className="p-4 text-sm text-[var(--muted)]">No se encontraron productos.</p>}
+                    }) : <p className="p-4 text-sm text-[var(--muted)]">No se encontraron productos Saphirus con esa búsqueda.</p>}
                   </div>
                 </section>
                 <section className="min-w-0 space-y-3">
@@ -1173,9 +1403,42 @@ export default function CustomersPage() {
                             <p className="break-words text-sm font-semibold text-[var(--foreground)]">
                               {item.product.name}
                             </p>
-                            <p className="mt-1 text-xs text-[var(--muted)]">
-                              {formatCurrency(item.price)} por unidad
-                            </p>
+                            <label className="mt-2 flex max-w-56 items-center gap-2 text-xs text-[var(--muted)]">
+                              <span className="shrink-0">Precio unitario</span>
+                              <span className="relative min-w-0 flex-1">
+                                <span className="pointer-events-none absolute inset-y-0 left-2 flex items-center text-sm">$</span>
+                                <Input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={priceDrafts[item.product.id] ?? String(item.price)}
+                                  onChange={(event) => setPriceDrafts((current) => ({
+                                    ...current,
+                                    [item.product.id]: event.target.value,
+                                  }))}
+                                  onBlur={(event) => {
+                                    const rawPrice = event.currentTarget.value.trim().replace(/\s/g, "");
+                                    const normalizedPrice = rawPrice.includes(",")
+                                      ? rawPrice.replace(/\./g, "").replace(",", ".")
+                                      : rawPrice;
+                                    const parsedPrice = Number(normalizedPrice);
+                                    if (rawPrice && Number.isFinite(parsedPrice) && parsedPrice >= 0) {
+                                      updatePrice(item.product.id, parsedPrice);
+                                    }
+                                    setPriceDrafts((current) => {
+                                      const next = { ...current };
+                                      delete next[item.product.id];
+                                      return next;
+                                    });
+                                  }}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Enter") event.currentTarget.blur();
+                                  }}
+                                  onFocus={(event) => event.currentTarget.select()}
+                                  className="h-8 w-full rounded-lg px-2 pl-6 text-sm font-medium tabular-nums shadow-none"
+                                  aria-label={`Precio unitario de ${item.product.name}`}
+                                />
+                              </span>
+                            </label>
                           </div>
                           <Button
                             size="icon"
@@ -1198,9 +1461,35 @@ export default function CustomersPage() {
                             >
                               <Minus className="h-4 w-4" />
                             </Button>
-                            <span className="w-8 text-center text-sm font-semibold">
-                              {item.quantity}
-                            </span>
+                            <Input
+                              type="number"
+                              inputMode="numeric"
+                              min={1}
+                              max={item.product.stock}
+                              step={1}
+                              value={quantityDrafts[item.product.id] ?? String(item.quantity)}
+                              onChange={(event) => setQuantityDrafts((current) => ({
+                                ...current,
+                                [item.product.id]: event.target.value,
+                              }))}
+                              onBlur={(event) => {
+                                const parsed = Number.parseInt(event.currentTarget.value, 10);
+                                if (Number.isInteger(parsed) && parsed > 0) {
+                                  updateQuantity(item.product.id, parsed);
+                                }
+                                setQuantityDrafts((current) => {
+                                  const next = { ...current };
+                                  delete next[item.product.id];
+                                  return next;
+                                });
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") event.currentTarget.blur();
+                              }}
+                              onClick={(event) => event.stopPropagation()}
+                              className="quantity-input h-8 w-12 border-0 bg-transparent p-0 text-center text-sm font-semibold shadow-none focus-visible:ring-0"
+                              aria-label={`Cantidad de ${item.product.name}`}
+                            />
                             <Button
                               size="icon"
                               variant="ghost"
@@ -1256,24 +1545,23 @@ export default function CustomersPage() {
 
                 <fieldset disabled={createSale.isPending} className="min-w-0 space-y-3 rounded-xl border p-3">
                   <legend className="px-1 font-semibold">Comprobante</legend>
-                  {onAccount ? <p className="text-sm">Registro interno de venta a cuenta.</p> : (
-                    <>
-                      <Label htmlFor="sale-invoice-type">Tipo de comprobante</Label>
-                      <Select id="sale-invoice-type" value={invoiceType}
-                        onChange={event => setInvoiceType(event.target.value as InvoiceType)}>
-                        <option value="consumer_final">Ticket interno</option>
-                        <option value="fiscal_ticket">Factura fiscal</option>
-                      </Select>
-                      {saleFiscalMessage && (
-                        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                          <p>{saleFiscalMessage}</p>
-                          <Button variant="outline" className="mt-2" onClick={() => {
-                            closeSaleModal();
-                            openEditCustomerModal(saleCustomer);
-                          }}>Completar datos del cliente</Button>
-                        </div>
-                      )}
-                    </>
+                  <Label htmlFor="sale-invoice-type">Tipo de comprobante</Label>
+                  <Select id="sale-invoice-type" value={invoiceType}
+                    onChange={event => setInvoiceType(event.target.value as InvoiceType)}>
+                    <option value="consumer_final">Registro interno</option>
+                    <option value="fiscal_ticket">Factura fiscal</option>
+                  </Select>
+                  <p className="text-sm text-[var(--muted)]">
+                    {onAccount ? "La factura se emite por el total; los cobros quedan imputados a la venta." : "El comprobante se asocia al cliente seleccionado."}
+                  </p>
+                  {saleFiscalMessage && (
+                    <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                      <p>{saleFiscalMessage}</p>
+                      <Button variant="outline" className="mt-2" onClick={() => {
+                        closeSaleModal();
+                        openEditCustomerModal(saleCustomer);
+                      }}>Completar datos del cliente</Button>
+                    </div>
                   )}
                 </fieldset>
               </div>
@@ -1294,7 +1582,7 @@ export default function CustomersPage() {
                   <Button variant="outline" disabled={createSale.isPending} onClick={() => setSaleStep("products")}>Volver a productos</Button>
                   <Button onClick={() => void handleCreateSale()}
                     disabled={!cart.length || createSale.isPending || invalidAdvance || Boolean(saleFiscalMessage)}>
-                    {createSale.isPending ? "Guardando…" : onAccount ? "Registrar venta a cuenta" : invoiceType === "fiscal_ticket" ? "Cobrar y facturar" : "Confirmar cobro"}
+                    {createSale.isPending ? "Guardando…" : onAccount && invoiceType === "fiscal_ticket" ? "Facturar venta a cuenta" : onAccount ? "Registrar venta a cuenta" : invoiceType === "fiscal_ticket" ? "Cobrar y facturar" : "Confirmar cobro"}
                   </Button>
                 </div>
               )}

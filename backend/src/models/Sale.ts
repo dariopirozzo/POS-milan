@@ -34,6 +34,8 @@ export interface ISale extends Document {
   createdByUserId?: Types.ObjectId;
   customerId?: Types.ObjectId;
   customerSnapshot?: ISaleCustomerSnapshot | null;
+  salesOrigin?: 'pos' | 'customers';
+  salesPointCode?: string;
   status: SaleStatus;
   ticketNumber?: number;
   subtotal: number;
@@ -96,6 +98,8 @@ const saleSchema = new Schema<ISale>(
     createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', index: true },
     customerSnapshot: { type: saleCustomerSnapshotSchema },
+    salesOrigin: { type: String, enum: ['pos', 'customers'], index: true },
+    salesPointCode: { type: String, trim: true, index: true },
     status: {
       type: String,
       enum: [...SALE_STATUSES],
@@ -163,6 +167,7 @@ const saleSchema = new Schema<ISale>(
 saleSchema.index({ businessId: 1, createdAt: -1 });
 saleSchema.index({ businessId: 1, createdByUserId: 1, createdAt: -1 });
 saleSchema.index({ businessId: 1, customerId: 1, createdAt: -1 });
+saleSchema.index({ businessId: 1, salesPointCode: 1, createdAt: -1 });
 saleSchema.index({ businessId: 1, cashRegisterSessionId: 1, createdAt: -1 });
 saleSchema.index(
   { businessId: 1, clientReference: 1 },

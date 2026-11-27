@@ -10,6 +10,8 @@ export class SalesRepository {
       createdByUserId?: string;
       customerId?: string;
       customerSnapshot?: ISaleCustomerSnapshot | null;
+      salesOrigin?: 'pos' | 'customers';
+      salesPointCode?: string;
       status?: 'completed' | 'pending_billing' | 'cancelled';
       ticketNumber?: number;
       subtotal: number;
@@ -35,6 +37,8 @@ export class SalesRepository {
       createdByUserId: data.createdByUserId,
       customerId: data.customerId,
       customerSnapshot: data.customerSnapshot ?? undefined,
+      salesOrigin: data.salesOrigin,
+      salesPointCode: data.salesPointCode,
       status: data.status ?? 'completed',
       ticketNumber: data.ticketNumber,
       subtotal: data.subtotal,
@@ -111,6 +115,8 @@ export class SalesRepository {
           paymentMethod: 1,
           paymentBreakdown: 1,
           initialPayment: 1,
+          salesOrigin: 1,
+          salesPointCode: 1,
           createdByUserId: 1,
           customerId: 1,
           customerSnapshot: 1,

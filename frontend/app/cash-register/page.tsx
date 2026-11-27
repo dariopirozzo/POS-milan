@@ -1,4 +1,8 @@
 "use client";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { excelFields, excelTable, excelDate } from "@/lib/excel";
+import { saleDetailSheets } from "@/lib/excel-sheets";
+
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -382,6 +386,13 @@ export default function CashRegisterPage() {
 
   return (
     <AppShell
+      excelExport={{
+        fileName: "caja",
+        disabled: history.isPending || history.isError,
+        url:
+          "/exports/cash-register?" +
+          new URLSearchParams({ from: historyFrom, to, summaryFrom: from, includeCurrent: String(!isFiltered) }),
+      }}
       title="Gestión de caja"
       subtitle="Ingresos, egresos y cierres con lectura financiera inmediata"
       headerVariant="cash"
@@ -926,6 +937,24 @@ export default function CashRegisterPage() {
                 <h2 className="font-semibold">{shift?.closedAt ? "Detalle de cierre" : "Detalle de turno"}</h2>
                 {shift && <p className="text-sm text-[var(--muted)]">Sesión #{cashRegisterTicketCode(shift)}</p>}
               </div>
+              {shift ? <ExcelExport
+                options={{
+                  fileName: "detalle-caja",
+                  sheets: () => [
+                    excelFields("Caja", {
+                      ID: shift.id,
+                      Apertura: excelDate(shift.openedAt),
+                      Cierre: excelDate(shift.closedAt),
+                      "Efectivo inicial": shift.openingCash,
+                      "Efectivo contado": shift.actualCash,
+                    }),
+                    excelTable("Medios de pago", shiftPayments, [
+                      ["Medio", (p) => p.label],
+                      ["Importe", (p) => p.amount],
+                    ]),
+                  ],
+                }}
+              /> : null}
               <Button type="button" onClick={closeClosureDetail}>Cerrar</Button>
             </header>
             <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain p-4 sm:p-6 lg:grid-cols-2">
@@ -1030,6 +1059,12 @@ export default function CashRegisterPage() {
                 >
                   Descargar
                 </Button>
+                {saleDetail.data ? <ExcelExport
+                  options={{
+                    fileName: "detalle-venta",
+                    sheets: () => saleDetailSheets(saleDetail.data!),
+                  }}
+                /> : null}
                 <Button type="button" onClick={closeSaleDetail}>Cerrar</Button>
               </div>
             </div>

@@ -10,6 +10,7 @@ export interface IProduct extends Document {
   alternateBarcodes?: string[];
   category?: string;
   supplier?: string;
+  supplierId?: Types.ObjectId | null;
   cost: number;
   price: number;
   stock: number;
@@ -27,10 +28,11 @@ const productSchema = new Schema<IProduct>(
     alternateBarcodes: { type: [String], default: undefined },
     category: { type: String, trim: true },
     supplier: { type: String, trim: true },
+    supplierId: { type: Schema.Types.ObjectId, ref: 'Supplier', default: undefined },
     cost: { type: Number, required: true, min: 0 },
     price: { type: Number, required: true, min: 0 },
     stock: { type: Number, required: true, min: 0, default: 0 },
-    vatTreatment: Schema.Types.Mixed,
+    vatTreatment: { type: Schema.Types.Mixed, default: 21 },
     minimumStock: { type: Number, required: true, min: 0, default: 0 },
   },
   {
@@ -40,5 +42,6 @@ const productSchema = new Schema<IProduct>(
 
 productSchema.index({ businessId: 1, name: 1 });
 productSchema.index({ businessId: 1, barcode: 1 });
+productSchema.index({ businessId: 1, alternateBarcodes: 1 });
 
 export const Product = model<IProduct>('Product', productSchema);

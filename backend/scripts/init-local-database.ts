@@ -8,6 +8,7 @@ import '../src/models/NotificationDismissal';
 import '../src/models/Product';
 import '../src/models/Purchase';
 import '../src/models/PurchaseItem';
+import '../src/models/PurchaseOrderDraft';
 import '../src/models/Sale';
 import '../src/models/SaleItem';
 import '../src/models/SequenceCounter';

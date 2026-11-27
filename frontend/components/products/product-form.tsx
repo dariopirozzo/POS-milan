@@ -1,5 +1,11 @@
 "use client";
 
+import { SupplierSelect } from "@/components/products/supplier-select";
+
+import { useProductCategories } from "@/lib/hooks/use-products";
+
+import { ExcelExport } from "@/components/ui/excel-export";
+import { productSheet } from "@/lib/excel-sheets";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -27,12 +33,14 @@ const VAT_OPTIONS = [0, 2.5, 5, 10.5, 21, 27] as const;
 const INITIAL_VALUES: CreateProductInput = {
   name: "",
   barcode: "",
+  alternateBarcodes: [],
   price: 0,
   cost: 0,
   stock: 0,
-  category: "general",
+  category: "",
   supplier: "",
   minimumStock: 10,
+  vatTreatment: 21,
 };
 
 export function ProductForm({
@@ -41,7 +49,9 @@ export function ProductForm({
   initialValues,
   mode = "create",
 }: ProductFormProps) {
+  const { data: categories = [], isError: categoriesError, isPending: categoriesLoading } = useProductCategories();
   const [values, setValues] = useState<CreateProductInput>(initialValues ?? INITIAL_VALUES);
+  const [eanDraft, setEanDraft] = useState("");
   const [stockAdjustment, setStockAdjustment] = useState(0);
   const [stockError, setStockError] = useState("");
   const isEditMode = mode === "edit";
@@ -54,8 +64,23 @@ export function ProductForm({
     setValues((previous) => ({ ...previous, [key]: value }));
   };
 
+  const addAlternateBarcodes = () => {
+    const principal = (values.barcode ?? "").replace(/\s+/g, "");
+    const codes = [...new Set([
+      ...(values.alternateBarcodes ?? []),
+      ...eanDraft.split(",").map((code) => code.replace(/\s+/g, "")),
+    ])].filter((code) => code && code !== principal);
+    handleChange("alternateBarcodes", codes);
+    setEanDraft("");
+  };
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (eanDraft.trim()) {
+      addAlternateBarcodes();
+      return;
+    }
 
     if (isEditMode && finalStock < 0) {
       setStockError("El ajuste no puede dejar el stock final por debajo de 0.");
@@ -97,12 +122,51 @@ export function ProductForm({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="barcode">Código de barras</Label>
+              <Label htmlFor="barcode">Código de barras principal</Label>
               <Input
                 id="barcode"
                 placeholder="Opcional"
                 value={values.barcode ?? ""}
-                onChange={(event) => handleChange("barcode", event.target.value)}
+                onChange={(event) => {
+                  const barcode = event.target.value;
+                  setValues((previous) => ({
+                    ...previous,
+                    barcode,
+                    alternateBarcodes: previous.alternateBarcodes?.filter(
+                      (code) => code !== barcode.replace(/\s+/g, ""),
+                    ),
+                  }));
+                }}
+              />
+            </div>
+
+            <div className="space-y-2 md:col-span-2">
+              <Label htmlFor="alternate-barcodes">Códigos de barras alternativos</Label>
+              <div className="flex flex-wrap gap-2">
+                {(values.alternateBarcodes ?? []).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    aria-label={`Quitar código de barras ${code}`}
+                    className="rounded-full border border-[var(--border)] px-3 py-1 text-sm"
+                    onClick={() => handleChange("alternateBarcodes", values.alternateBarcodes?.filter((item) => item !== code))}
+                  >
+                    {code} ×
+                  </button>
+                ))}
+              </div>
+              <Input
+                id="alternate-barcodes"
+                placeholder="Agregá un código de barras con Enter o coma"
+                value={eanDraft}
+                onChange={(event) => setEanDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === ",") {
+                    event.preventDefault();
+                    addAlternateBarcodes();
+                  }
+                }}
+                onBlur={addAlternateBarcodes}
               />
             </div>
 
@@ -110,15 +174,17 @@ export function ProductForm({
               <Label htmlFor="category">Categoría</Label>
               <Select
                 id="category"
+                required
+                disabled={categoriesLoading || categoriesError}
                 value={values.category}
                 onChange={(event) => handleChange("category", event.target.value)}
               >
-                <option value="general">General</option>
-                <option value="beverages">Bebidas</option>
-                <option value="snacks">Snacks</option>
-                <option value="cleaning">Limpieza</option>
-                <option value="services">Servicios</option>
+                <option value="" disabled>{categoriesLoading ? "Cargando categorías…" : "Seleccioná una categoría"}</option>
+                {categories.filter((category) => category.active || category.name === values.category).map((category) => (
+                  <option key={category._id} value={category.name}>{category.name}</option>
+                ))}
               </Select>
+              {categoriesError ? <p role="alert">No se pudieron cargar las categorías.</p> : null}
             </div>
 
             <div className="space-y-2">
@@ -212,17 +278,25 @@ export function ProductForm({
               </Select>
             </div>
             <div className="space-y-2 md:col-span-2">
-              <Label htmlFor="supplier">Proveedor</Label>
-              <Input
+              <Label htmlFor="supplier">Proveedor (opcional)</Label>
+              <SupplierSelect
                 id="supplier"
-                placeholder="Opcional"
-                value={values.supplier}
-                onChange={(event) => handleChange("supplier", event.target.value)}
+                supplierId={values.supplierId}
+                supplier={values.supplier}
+                onChange={(supplier) => setValues((previous) => ({ ...previous, ...supplier }))}
               />
             </div>
 
-            <div className="md:col-span-2 flex justify-end">
-              <Button type="submit" disabled={isLoading}>
+            <div className="md:col-span-2 flex flex-wrap justify-end gap-2">
+              <ExcelExport
+                options={{
+                  fileName: "producto",
+                  sheets: () => [
+                    productSheet([{ ...values, id: "", soldCount: 0, stock: finalStock }]),
+                  ],
+                }}
+              />
+              <Button type="submit" disabled={isLoading || categoriesLoading || categoriesError}>
                 {isLoading ? "Guardando..." : isEditMode ? "Guardar cambios" : "Guardar producto"}
               </Button>
             </div>

@@ -134,6 +134,7 @@ function buildSaleTicketPayload(input: {
   invoiceType: InvoiceType;
   paymentMethod: PaymentMethod;
   paymentBreakdown: PaymentAllocation[];
+  initialPayment?: number;
   subtotal: number;
   discountPercentage: number;
   discountAmount: number;
@@ -158,6 +159,7 @@ function buildSaleTicketPayload(input: {
     invoiceType: input.invoiceType,
     paymentMethod: input.paymentMethod,
     paymentBreakdown: input.paymentBreakdown,
+    initialPayment: input.initialPayment,
     subtotal: input.subtotal,
     discountPercentage: input.discountPercentage,
     discountAmount: input.discountAmount,
@@ -399,9 +401,6 @@ export class SalesService {
 
     const invoiceType = normalizeInvoiceType(input.invoiceType);
     const requestedPaymentMethod = normalizeLegacyPaymentMethod(input.paymentMethod);
-    if (input.initialPayment !== undefined && invoiceType === 'fiscal_ticket') {
-      throw new AppError('Registrá la venta a cuenta antes de solicitar su factura fiscal', 400);
-    }
     const shouldDeferOperationalImpact = Boolean(customerSnapshot) && invoiceType === 'fiscal_ticket';
     let subtotal = 0;
     const saleItemsPayload: SaleItemPayload[] = [];
@@ -493,16 +492,13 @@ export class SalesService {
     });
 
     let activeSession: ICashRegisterSession | null = null;
-
-    if (!shouldDeferOperationalImpact) {
-      const activeSessionQuery = CashRegisterSession.findOne({ businessId, status: 'open' });
-      if (session) {
-        activeSessionQuery.session(session);
-      }
-      activeSession = await activeSessionQuery;
-      if (initialPayment !== undefined && initialPayment > 0 && !activeSession) {
-        throw new AppError('Abrí la caja antes de registrar el anticipo', 409);
-      }
+    const activeSessionQuery = CashRegisterSession.findOne({ businessId, status: 'open' });
+    if (session) {
+      activeSessionQuery.session(session);
+    }
+    activeSession = await activeSessionQuery;
+    if (initialPayment !== undefined && initialPayment > 0 && !activeSession) {
+      throw new AppError('Abrí la caja antes de registrar el anticipo', 409);
     }
 
     const saleCreatedAt = new Date();
@@ -518,6 +514,8 @@ export class SalesService {
         createdByUserId: userId,
         customerId: customerSnapshot?.id,
         customerSnapshot,
+        salesOrigin: customerSnapshot ? 'customers' : 'pos',
+        salesPointCode: customerSnapshot ? '012' : undefined,
         status: saleStatus,
         ticketNumber,
         subtotal: financials.subtotal,
@@ -552,6 +550,7 @@ export class SalesService {
       invoiceType,
       paymentMethod: normalizedPayments.paymentMethod,
       paymentBreakdown: normalizedPayments.paymentBreakdown,
+      initialPayment,
       subtotal: financials.subtotal,
       discountPercentage: financials.discountPercentage,
       discountAmount: financials.discountAmount,
@@ -938,11 +937,7 @@ export class SalesService {
     }
 
     const paymentMethod = normalizeLegacyPaymentMethod(String(sale.paymentMethod ?? 'cash'));
-    const paymentBreakdown = normalizePaymentBreakdown({
-      paymentMethod,
-      paymentBreakdown: sale.paymentBreakdown,
-      total,
-    }).paymentBreakdown;
+    const paymentBreakdown = getInitialBreakdown(sale);
 
     const saleItemsPayload: SaleItemPayload[] = items.map((item) => ({
       productId: String(item.productId),
@@ -965,6 +960,7 @@ export class SalesService {
       invoiceType: 'fiscal_ticket',
       paymentMethod,
       paymentBreakdown,
+      initialPayment: sale.initialPayment,
       subtotal,
       discountPercentage,
       discountAmount,

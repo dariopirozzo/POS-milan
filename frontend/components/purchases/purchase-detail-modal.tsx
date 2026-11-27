@@ -1,4 +1,6 @@
 "use client";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { excelFields, excelTable, excelDate } from "@/lib/excel";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -180,6 +182,30 @@ export function PurchaseDetailModal({
     <>
     {!paymentOrder && <Modal label="Detalle de compra" onClose={onClose}>
       <ModalPanel className="max-w-5xl space-y-4 p-4 sm:p-6">
+        {detailPdfInput ? <ExcelExport
+          options={{
+            fileName: "detalle-compra",
+            disabled: detail.isPending || detail.isError,
+            sheets: () => [
+              excelFields("Compra", {
+                Número: detailPdfInput.orderNumber,
+                Fecha: excelDate(detailPdfInput.date),
+                Proveedor: selected.supplier,
+                Origen: selected.source === "dsi" ? "DSI" : "Milan",
+                Total: detailPdfInput.total,
+                Notas: detailPdfInput.notes,
+              }),
+              excelTable("Detalle", detailPdfInput.items, [
+                ["Producto", (i) => i.description],
+                ["Código", (i) => i.barcode],
+                ["Cantidad", (i) => i.quantity],
+                ["Costo unitario", (i) => i.unitCost],
+                ["Subtotal", (i) => i.quantity * i.unitCost],
+              ]),
+            ],
+          }}
+        /> : null}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">

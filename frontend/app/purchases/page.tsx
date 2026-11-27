@@ -1,4 +1,5 @@
 "use client";
+import { collectExcelPages, excelTable, excelDate } from "@/lib/excel";
 
 import { PurchaseDetailModal, type PurchaseRow } from "@/components/purchases/purchase-detail-modal";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -367,7 +368,42 @@ export default function PurchasesPage() {
   );
 
   return (
-    <AppShell title="Compras" subtitle="Registrá compras y consultá los comprobantes anteriores.">
+    <AppShell
+      excelExport={{
+        fileName: "compras",
+        disabled: purchases.isPending || purchases.isError,
+        sheets: async () => [
+          excelTable(
+            "Compras",
+            await collectExcelPages(
+              (page) => apiRequest<PurchaseList>(`/purchases?page=${page}`),
+              (row) => row.source + ":" + row.id,
+            ),
+            [
+              ["ID", (p) => p.id],
+              ["Fecha", (p) => excelDate(p.date)],
+              ["Origen", (p) => (p.source === "dsi" ? "DSI" : "Milan")],
+              ["Proveedor", (p) => p.supplier],
+              ["Comprobante", (p) => p.document],
+              ["Número", (p) => p.number],
+              ["Estado", (p) => (p.cancelled ? "Anulada" : "Vigente")],
+              [
+                "Orden de pago",
+                (p) =>
+                  p.hasPaymentOrder == null
+                    ? "Sin determinar"
+                    : p.hasPaymentOrder
+                      ? "Sí"
+                      : "No",
+              ],
+              ["Total", (p) => p.total],
+            ],
+          ),
+        ],
+      }}
+      title="Compras"
+      subtitle="Registrá compras y consultá los comprobantes anteriores."
+    >
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <CardTitle className="flex items-center gap-2">
@@ -774,7 +810,7 @@ export default function PurchasesPage() {
                                   >
                                     <Minus className="h-3.5 w-3.5" />
                                   </Button>
-                                  <input
+                                  <Input
                                     id={`qty-${item.product.id}`}
                                     type="number"
                                     min={1}
@@ -786,7 +822,7 @@ export default function PurchasesPage() {
                                         updateCartItem(item.product.id, { quantity: parsed });
                                       }
                                     }}
-                                    className="w-full min-w-0 bg-transparent text-center text-sm font-semibold focus:outline-none"
+                                    className="h-7 w-full min-w-0 border-0 bg-transparent p-0 text-center text-sm font-semibold shadow-none focus:outline-none"
                                   />
                                   <Button
                                     type="button"

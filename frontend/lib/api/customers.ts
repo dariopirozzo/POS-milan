@@ -57,6 +57,7 @@ function mapCustomer(customer: BackendCustomer): Customer {
     purchasesCount: Number(customer.purchasesCount ?? 0),
     invoiceACount: Number(customer.invoiceACount ?? 0),
     totalSpent: Number(customer.totalSpent ?? 0),
+    outstandingBalance: Number(customer.outstandingBalance ?? 0),
     lastPurchaseAt: customer.lastPurchaseAt ?? null,
     createdAt: customer.createdAt ?? "",
     updatedAt: customer.updatedAt ?? "",

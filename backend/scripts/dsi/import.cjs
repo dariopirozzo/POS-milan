@@ -179,7 +179,7 @@ async function main() {
           if (!Number.isFinite(+createdAt) || !row.Descripcion?.trim() ||
               ![row.Costo, row.precio, row.Stock, row.StockCritico].every(n => Number.isFinite(n) && n >= 0)) throw Error('Producto inválido: ' + row.Id);
           const product = { businessId, dsiId: row.Id, name: row.Descripcion.trim(), barcode: row.CodArticulo.trim(), alternateBarcodes,
-            category: row.categoria, stock: row.Stock, minimumStock: row.StockCritico, price: row.precio, cost: row.Costo, createdAt, updatedAt: createdAt };
+            category: row.categoria?.trim(), stock: row.Stock, minimumStock: row.StockCritico, price: row.precio, cost: row.Costo, createdAt, updatedAt: createdAt };
           products.push({ updateOne: { filter: { _id: id, dsiId: row.Id, businessId }, update: { $setOnInsert: product }, upsert: true } });
           active++;
         }

@@ -38,7 +38,7 @@ function mapArchivedPayments(rows: Array<{ _id: string; amount: number }>) {
   return rows.map(row => ({ code: row._id, label: paymentLabels[row._id] ?? String(row._id), amount: roundAmount(row.amount) }));
 }
 
-export async function listCashHistory(businessId: string, from: string, to: string, page: number) {
+export async function listCashHistory(businessId: string, from: string, to: string, page: number, limit = 15) {
   const { start, end } = salesHistoryRange(from, to);
   const owner = new Types.ObjectId(businessId);
   const db = CashRegisterSession.db.db!;
@@ -64,7 +64,7 @@ export async function listCashHistory(businessId: string, from: string, to: stri
     ...legacy.map(archiveShift),
   ].sort((a, b) => (b.closedAt ?? b.openedAt).localeCompare(a.closedAt ?? a.openedAt) || b.id.localeCompare(a.id));
 
-  return { items: rows.slice((page - 1) * 15, page * 15), total: rows.length };
+  return { items: rows.slice((page - 1) * limit, page * limit), total: rows.length };
 }
 
 export async function getHistoricalShift(businessId: string, id: number) {

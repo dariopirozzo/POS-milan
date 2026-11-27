@@ -53,6 +53,7 @@ type TicketPayload = {
   invoiceType: "consumer_final" | "fiscal_ticket";
   paymentMethod: AnySale["paymentMethod"];
   paymentBreakdown: AnySale["paymentBreakdown"];
+  initialPayment: number | null;
   subtotal: number;
   discountPercentage: number;
   discountAmount: number;
@@ -247,6 +248,7 @@ function extractTicketPayload(sale: AnySale): TicketPayload {
     invoiceType: payload.invoiceType ?? sale.invoiceType,
     paymentMethod: payload.paymentMethod ?? sale.paymentMethod,
     paymentBreakdown: payload.paymentBreakdown ?? sale.paymentBreakdown,
+    initialPayment: payload.initialPayment ?? sale.initialPayment ?? null,
     subtotal: saleSubtotal,
     discountPercentage:
       typeof payload.discountPercentage === "number"
@@ -299,6 +301,9 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
         </div>`,
     )
     .join("");
+  const pendingBalance = payload.initialPayment == null
+    ? 0
+    : roundAmount(Math.max(0, payload.total - payload.initialPayment));
 
   const itemRows = payload.items
     .map(
@@ -466,6 +471,15 @@ export async function buildSaleReceiptHtml(sale: AnySale) {
         <span class="label">TOTAL</span>
         <span class="value">${escapeHtml(formatTicketAmount(payload.total))}</span>
       </div>
+      ${
+        pendingBalance > 0
+          ? `
+      <div class="row">
+        <span class="label strong">SALDO PENDIENTE</span>
+        <span class="value strong">${escapeHtml(formatTicketAmount(pendingBalance))}</span>
+      </div>`
+          : ""
+      }
 
       <div class="separator"></div>
 
@@ -573,6 +587,7 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
     110 +
       payload.items.length * 15 +
       payload.paymentBreakdown.length * 7 +
+      (payload.initialPayment != null && payload.initialPayment < payload.total ? 7 : 0) +
       (payload.discountAmount > 0 ? 7 : 0) +
       (payload.customer ? 14 : 0) +
       (shouldShowPendingBillingWarning(payload) ? 18 : 0) +
@@ -680,6 +695,9 @@ export async function downloadSaleReceiptPdf(sale: AnySale) {
 
   separator();
   twoCol("TOTAL", formatTicketAmount(payload.total), 13, true);
+  if (payload.initialPayment != null && payload.initialPayment < payload.total) {
+    twoCol("SALDO PENDIENTE", formatTicketAmount(roundAmount(payload.total - payload.initialPayment)), 9, true);
+  }
 
   separator();
 
@@ -741,6 +759,7 @@ export async function openSaleReceiptPdfPreview(sale: AnySale, options?: PrintSa
     110 +
       payload.items.length * 15 +
       payload.paymentBreakdown.length * 7 +
+      (payload.initialPayment != null && payload.initialPayment < payload.total ? 7 : 0) +
       (payload.discountAmount > 0 ? 7 : 0) +
       (payload.customer ? 14 : 0) +
       (shouldShowPendingBillingWarning(payload) ? 18 : 0) +
@@ -830,6 +849,9 @@ export async function openSaleReceiptPdfPreview(sale: AnySale, options?: PrintSa
   payload.paymentBreakdown.forEach((entry) => twoCol(PAYMENT_LABELS[entry.method], formatTicketAmount(entry.amount), 9));
   separator();
   twoCol("TOTAL", formatTicketAmount(payload.total), 13, true);
+  if (payload.initialPayment != null && payload.initialPayment < payload.total) {
+    twoCol("SALDO PENDIENTE", formatTicketAmount(roundAmount(payload.total - payload.initialPayment)), 9, true);
+  }
   separator();
 
   if (shouldShowPendingBillingWarning(payload)) {
@@ -926,6 +948,7 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
     110 +
       payload.items.length * 15 +
       payload.paymentBreakdown.length * 7 +
+      (payload.initialPayment != null && payload.initialPayment < payload.total ? 7 : 0) +
       (payload.discountAmount > 0 ? 7 : 0) +
       (payload.customer ? 14 : 0) +
       (shouldShowPendingBillingWarning(payload) ? 18 : 0) +
@@ -1015,6 +1038,9 @@ export async function createSaleReceiptPreview(sale: AnySale): Promise<SaleRecei
   payload.paymentBreakdown.forEach((entry) => twoCol(PAYMENT_LABELS[entry.method], formatTicketAmount(entry.amount), 9));
   separator();
   twoCol("TOTAL", formatTicketAmount(payload.total), 13, true);
+  if (payload.initialPayment != null && payload.initialPayment < payload.total) {
+    twoCol("SALDO PENDIENTE", formatTicketAmount(roundAmount(payload.total - payload.initialPayment)), 9, true);
+  }
   separator();
 
   if (shouldShowPendingBillingWarning(payload)) {

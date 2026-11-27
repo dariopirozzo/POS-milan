@@ -36,3 +36,7 @@ export function matchesSearchTokens(search: string, ...fields: string[]) {
 
   return tokens.every((token) => haystack.includes(token));
 }
+
+export function normalizeNumberInputValue(value: string) {
+  return value.replace(/^(-?)0+(?=\d)/, "$1");
+}

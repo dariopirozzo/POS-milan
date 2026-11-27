@@ -4,6 +4,9 @@ import {
   createProduct,
   deleteProduct,
   getProducts,
+  getProductCategories,
+  createProductCategory,
+  updateProductCategory,
   updateProduct,
 } from '../controllers/products.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
@@ -30,12 +33,16 @@ const vatTreatment = z.union([
   z.enum(['exempt', 'untaxed']),
 ]).nullable().optional();
 
+const eanList = z.array(z.string().trim().min(1)).optional();
+
 const createProductSchema = z.object({
   body: z.object({
     name: z.string().min(2),
     barcode: z.string().optional(),
+    alternateBarcodes: eanList,
     category: z.string().optional(),
     supplier: z.string().optional(),
+    supplierId: objectIdSchema.nullable().optional(),
     cost: z.number().min(0),
     price: z.number().min(0),
     stock: z.number().int().min(0),
@@ -51,8 +58,10 @@ const updateProductSchema = z.object({
     .object({
       name: z.string().min(2).optional(),
       barcode: z.string().optional(),
+      alternateBarcodes: eanList,
       category: z.string().optional(),
       supplier: z.string().optional(),
+      supplierId: objectIdSchema.nullable().optional(),
       cost: z.number().min(0).optional(),
       price: z.number().min(0).optional(),
       stock: z.number().int().min(0).optional(),
@@ -78,6 +87,20 @@ const productIdParamsSchema = z.object({
 
 router.use(authMiddleware);
 
+router.get('/categories', getProductCategories);
+router.post('/categories', validate(z.object({
+  body: z.object({ name: z.string().trim().min(1).max(100) }),
+  params: z.object({}),
+  query: z.object({}),
+})), createProductCategory);
+router.put('/categories/:id', validate(z.object({
+  body: z.object({
+    name: z.string().trim().min(1).max(100).optional(),
+    active: z.boolean().optional(),
+  }).refine(data => Object.keys(data).length > 0),
+  params: z.object({ id: objectIdSchema }),
+  query: z.object({}),
+})), updateProductCategory);
 router.get('/', validate(listProductsSchema), getProducts);
 router.post('/', validate(createProductSchema), createProduct);
 router.put('/:id', validate(updateProductSchema), updateProduct);

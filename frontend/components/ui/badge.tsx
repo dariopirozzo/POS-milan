@@ -5,16 +5,16 @@ import { cn } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/tooltip";
 
 const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium",
+  "inline-flex items-center rounded-full border px-3.5 py-1.5 text-sm font-bold shadow-[0_1px_2px_rgba(59,42,33,0.08)]",
   {
     variants: {
       variant: {
-        default: "border-transparent bg-[var(--eucalyptus-soft)] text-[var(--primary-strong)]",
-        secondary: "border-transparent bg-[rgba(69,90,100,0.12)] text-[var(--secondary)]",
-        success: "border-transparent bg-[var(--eucalyptus-soft)] text-[var(--primary-strong)]",
-        warning: "border-transparent bg-[rgba(255,179,0,0.18)] text-[#7a5200]",
-        destructive: "border-transparent bg-[rgba(212,61,51,0.14)] text-[var(--danger)]",
-        outline: "border-[var(--border-strong)] bg-white/80 text-[var(--secondary)]",
+        default: "border-[rgba(48,89,75,0.2)] bg-[var(--eucalyptus-soft)] text-[var(--primary-strong)]",
+        secondary: "border-[rgba(69,90,100,0.18)] bg-[rgba(69,90,100,0.14)] text-[var(--secondary)]",
+        success: "border-[#acd0bf] bg-[#dcefe5] text-[#194d39]",
+        warning: "border-[#efca71] bg-[#fff0c7] text-[#694700]",
+        destructive: "border-[#e3a19c] bg-[#fde3e0] text-[#8f2f29]",
+        outline: "border-[var(--border-strong)] bg-white text-[var(--secondary)]",
       },
     },
     defaultVariants: {

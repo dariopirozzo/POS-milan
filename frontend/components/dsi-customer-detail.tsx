@@ -1,4 +1,6 @@
 "use client";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { excelFields, excelTable, excelDate } from "@/lib/excel";
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -37,7 +39,7 @@ type RecordDSI = {
   pagos?: { Item: number; Tipo: string; Importe: number }[];
 };
 
-export function DsiCustomerDetail({ customer, onClose }: { customer: Customer; onClose: () => void }) {
+export function DsiCustomerHistory({ customer, onClose }: { customer: Customer; onClose?: () => void }) {
   const [series, setSeries] = useState<"ventas" | "recibos">("ventas");
   const [pages, setPages] = useState<(number | null)[]>([null]);
   const before = pages[pages.length - 1];
@@ -51,15 +53,44 @@ export function DsiCustomerDetail({ customer, onClose }: { customer: Customer; o
     }>(`/customers/${customer.id}/dsi?series=${series}${before === null ? "" : "&before=" + before}`, { signal }),
   });
   const next = query.data?.next;
+  const exportSheets = async () => {
+    const records: RecordDSI[] = [];
+    let cursor: number | null = null;
+    const seen = new Set<number>();
+    do {
+      const result: { items: RecordDSI[]; next: number | null } = await apiRequest(
+        `/customers/${customer.id}/dsi?series=${series}${cursor === null ? "" : "&before=" + cursor}`,
+      );
+      records.push(...result.items);
+      cursor = result.next;
+      if (cursor !== null && seen.has(cursor)) throw new Error("El historial cambió durante la exportación");
+      if (cursor !== null) seen.add(cursor);
+    } while (cursor !== null);
+    return [
+      excelFields("Ficha DSI", Object.fromEntries(Object.entries(sourceFields).map(([field, label]) => [label, query.data?.profile?.[field] ?? null]))),
+      excelTable(series === "ventas" ? "Ventas y créditos DSI" : "Recibos DSI", records, [
+        ["Número", r => String(r.Numero)], ["Fecha", r => excelDate(r.Fecha)], ["Comprobante", r => r.comprobante],
+        ["Estado", r => r.FechaBaja ? "Anulado" : "Vigente"], ["Signo", r => r.Signo], ["Importe", r => r.ImpTotal],
+        ["Cobrado", r => r.collected], ["Acreditado", r => r.credited], ["Diferencia", r => r.difference],
+      ]),
+    ];
+  };
+
   return (
-    <Modal label="Detalle del cliente" onClose={onClose}>
-      <ModalPanel className="max-w-3xl space-y-4 p-4 sm:p-6">
+    <div className="space-y-4">
+        <ExcelExport
+          options={{
+            fileName: "cliente-dsi",
+            disabled: query.isPending || query.isError,
+            sheets: exportSheets,
+          }}
+        />
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-xl font-semibold">{customer.name}</h2>
             <p className="text-sm text-[var(--muted)]">DSI #{customer.dsiId}{customer.inactive ? " · Baja" : ""}</p>
           </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Cerrar"><X className="h-5 w-5" /></Button>
+          {onClose && <Button variant="ghost" size="icon" onClick={onClose} aria-label="Cerrar"><X className="h-5 w-5" /></Button>}
         </div>
         {query.isLoading && <p>Cargando ficha…</p>}
         {query.isError && <p>No se pudo cargar la ficha. <button onClick={() => query.refetch()}>Reintentar</button></p>}
@@ -105,6 +136,15 @@ export function DsiCustomerDetail({ customer, onClose }: { customer: Customer; o
             <Button variant="outline" disabled={next == null} onClick={() => next != null && setPages(p => [...p, next])}>Siguiente</Button>
           </div>
         )}
+    </div>
+  );
+}
+
+export function DsiCustomerDetail({ customer, onClose }: { customer: Customer; onClose: () => void }) {
+  return (
+    <Modal label="Detalle del cliente" onClose={onClose}>
+      <ModalPanel className="max-w-3xl p-4 sm:p-6">
+        <DsiCustomerHistory customer={customer} onClose={onClose} />
       </ModalPanel>
     </Modal>
   );

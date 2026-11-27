@@ -1,5 +1,7 @@
 "use client";
 
+import { ExcelExport } from "@/components/ui/excel-export";
+import { productSheet } from "@/lib/excel-sheets";
 import { useState } from "react";
 import Link from "next/link";
 import { Boxes, Pencil, Trash2 } from "lucide-react";
@@ -33,31 +35,26 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
   const visibleProducts = products.slice(start, start + PAGE_SIZE);
 
   const categoryLabel = (category?: string) => {
-    switch (category) {
-      case "beverages":
-        return "Bebidas";
-      case "snacks":
-        return "Snacks";
-      case "cleaning":
-        return "Limpieza";
-      case "services":
-        return "Servicios";
-      default:
-        return "General";
-    }
+    return category?.trim() || "SIN RUBRO";
   };
 
   return (
     <Card className="border-[var(--whole-wheat)] bg-white/95">
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--peach-soft)] text-[var(--primary-strong)]">
               <Boxes className="h-5 w-5" />
             </span>
             <CardTitle>Lista de productos</CardTitle>
           </div>
-          <Badge variant="outline" tooltip="Cantidad de productos que coinciden con la búsqueda y los filtros actuales.">{products.length} resultados</Badge>
+          <div className="flex flex-wrap items-center gap-3">
+            <Badge variant="outline" tooltip="Cantidad de productos que coinciden con la búsqueda y los filtros actuales.">{products.length} resultados</Badge>
+            <ExcelExport options={{
+              fileName: "productos",
+              sheets: () => [productSheet(products)],
+            }} />
+          </div>
         </div>
       </CardHeader>
       <CardContent>

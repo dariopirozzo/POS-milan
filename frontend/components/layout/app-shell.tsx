@@ -3,6 +3,8 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { ExcelExport } from "@/components/ui/excel-export";
+import type { ExcelExportOptions } from "@/lib/excel";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TopNavbar, type AppHeaderVariant } from "@/components/layout/top-navbar";
 import { LoadingState } from "@/components/ui/spinner";
@@ -18,6 +20,7 @@ import { useStore } from "@/store/useStore";
 
 type AppShellProps = {
   title: string;
+  excelExport?: ExcelExportOptions;
   subtitle?: string;
   children: React.ReactNode;
   className?: string;
@@ -28,6 +31,7 @@ type AppShellProps = {
 
 export function AppShell({
   title,
+  excelExport,
   subtitle,
   children,
   className,
@@ -163,7 +167,10 @@ export function AppShell({
             badge={headerBadge}
             badgeTooltip={headerBadgeTooltip}
           />
-          <main className={cn("min-w-0 px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-5 md:px-6 lg:px-1 lg:pb-10", className)}>{children}</main>
+          <main className={cn("min-w-0 px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-5 md:px-6 lg:px-1 lg:pb-10", className)}>
+            {excelExport ? <div className="mb-4 flex justify-end"><ExcelExport options={excelExport} /></div> : null}
+            {children}
+          </main>
         </div>
       </div>
     </div>

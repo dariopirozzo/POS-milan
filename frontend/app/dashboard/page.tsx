@@ -1,4 +1,5 @@
 "use client";
+import { excelFields, excelTable } from "@/lib/excel";
 
 import Link from "next/link";
 import {
@@ -97,7 +98,41 @@ export default function DashboardPage() {
   const { data, isLoading, isError } = useDashboardAnalytics();
 
   return (
-    <AppShell title="Panel general" subtitle="Una vista clara de lo que está pasando hoy en Milan">
+    <AppShell
+      excelExport={{
+        fileName: "panel-general",
+        disabled: !data || isLoading || isError,
+        sheets: () =>
+          data
+            ? [
+                excelFields("Indicadores", {
+                  "Ventas de hoy": data.metrics.todaySales,
+                  "Ventas del mes": data.metrics.monthSales,
+                  "Productos con stock bajo": data.metrics.lowStockProducts,
+                  "Producto más vendido": data.metrics.topSellingProduct,
+                  "Ventas de la caja actual": data.metrics.cashPeriodSales,
+                  "Operaciones de hoy": data.metrics.salesCountToday,
+                  "Unidades vendidas hoy": data.metrics.productsSoldToday,
+                  "Ticket promedio": data.metrics.averageTicket,
+                }),
+                excelTable("Ventas por día", data.salesByDay, [
+                  ["Día", (r) => r.day],
+                  ["Ventas", (r) => r.amount],
+                ]),
+                excelTable("Productos más vendidos", data.topProducts, [
+                  ["Producto", (r) => r.product],
+                  ["Unidades", (r) => r.amount],
+                ]),
+                excelTable("Márgenes", data.profitMargins, [
+                  ["Producto", (r) => r.product],
+                  ["Margen (%)", (r) => r.amount],
+                ]),
+              ]
+            : [],
+      }}
+      title="Panel general"
+      subtitle="Una vista clara de lo que está pasando hoy en Milan"
+    >
       {isLoading ? (
         <Card><LoadingState label="Actualizando tus indicadores..." /></Card>
       ) : null}

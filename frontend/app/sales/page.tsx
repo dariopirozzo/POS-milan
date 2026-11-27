@@ -1,4 +1,7 @@
 "use client";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { saleDetailSheets } from "@/lib/excel-sheets";
+
 
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -39,6 +42,7 @@ import {
 import { useSettings } from "@/lib/hooks/use-settings";
 import { getSalesInsightsByRange } from "@/lib/api/analytics";
 import { buildArcaQrUrl } from "@/lib/printing/arca-qr";
+import { prepareDeliveryNotePrintWindow, printDeliveryNote } from "@/lib/printing/delivery-note";
 import {
   buildSaleReceiptHtml,
   downloadSaleReceiptPdf,
@@ -263,15 +267,28 @@ export default function SalesPage() {
 
   return (
     <AppShell
+      excelExport={{
+        fileName: "ventas",
+        disabled: isLoading || isError,
+        url:
+          "/exports/sales?" +
+          new URLSearchParams({ from: salesCountFrom, to: salesCountTo }),
+      }}
       title="Historial de ventas"
       subtitle="Operaciones, comprobantes y facturación en un solo lugar"
       headerVariant="sales"
-      headerBadge={range
-        ? salesInsights.isLoading ? "Calculando ventas…" : salesInsights.data && `${salesInsights.data.salesCount} ventas`
-        : history.data && `${historyTotal} comprobantes`}
-      headerBadgeTooltip={range
-        ? `Ventas vigentes entre ${salesCountFrom} y ${salesCountTo}.`
-        : "Cantidad total de comprobantes en el historial."}
+      headerBadge={
+        range
+          ? salesInsights.isLoading
+            ? "Calculando ventas…"
+            : salesInsights.data && `${salesInsights.data.salesCount} ventas`
+          : history.data && `${historyTotal} comprobantes`
+      }
+      headerBadgeTooltip={
+        range
+          ? `Ventas vigentes entre ${salesCountFrom} y ${salesCountTo}.`
+          : "Cantidad total de comprobantes en el historial."
+      }
     >
       <div className="space-y-4">
         <Card className="border-[#f4dfd3] bg-[linear-gradient(145deg,#ffffff,#fff7f2)]">
@@ -576,6 +593,12 @@ export default function SalesPage() {
       {selectedSaleId && !isHistorical ? (
         <Modal label="Detalle de venta" onClose={closeSaleDetail}>
           <ModalPanel className="max-w-4xl p-3 sm:p-6">
+            {saleDetail.data ? <ExcelExport
+              options={{
+                fileName: "detalle-venta",
+                sheets: () => saleDetailSheets(saleDetail.data!),
+              }}
+            /> : null}
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
@@ -835,6 +858,23 @@ export default function SalesPage() {
                         )}
                       </div>
                       <div className="grid gap-2">
+                        {saleDetail.data.customer && (
+                          <Button
+                            variant="outline"
+                            className="w-full"
+                            onClick={async () => {
+                              const printWindow = prepareDeliveryNotePrintWindow();
+                              try {
+                                await printDeliveryNote(saleDetail.data!, { printWindow });
+                              } catch {
+                                printWindow?.close();
+                                toast.error("No se pudo generar el remito");
+                              }
+                            }}
+                          >
+                            Imprimir remito
+                          </Button>
+                        )}
                         <Button
                           className="w-full"
                           onClick={async () => {
@@ -851,7 +891,9 @@ export default function SalesPage() {
                             if (!printed) await downloadSaleReceiptPdf(saleDetail.data);
                           }}
                         >
-                          Imprimir ticket
+                          {saleDetail.data.billingStatus === "billed" && saleDetail.data.invoiceType === "fiscal_ticket"
+                            ? "Imprimir factura"
+                            : "Imprimir ticket"}
                         </Button>
                         <Button
                           variant="outline"

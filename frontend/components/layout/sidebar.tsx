@@ -17,6 +17,9 @@ type SidebarProps = {
 export function Sidebar({ mobile = false }: SidebarProps) {
   const pathname = usePathname();
   const { setMobileSidebarOpen } = useStore();
+  const activeItem = NAV_ITEMS
+    .filter((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
+    .sort((a, b) => b.href.length - a.href.length)[0];
 
   return (
     <aside
@@ -48,7 +51,7 @@ export function Sidebar({ mobile = false }: SidebarProps) {
       <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain" aria-label="Navegación principal">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          const isActive = activeItem?.href === item.href;
 
           return (
             <Link

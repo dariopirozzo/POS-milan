@@ -1,4 +1,10 @@
 "use client";
+import { SupplierSelect } from "@/components/products/supplier-select";
+import { productSheet } from "@/lib/excel-sheets";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { excelFields, excelTable } from "@/lib/excel";
+
+import { useProductCategories } from "@/lib/hooks/use-products";
 
 import { matchesBarcode } from "@/lib/api/products";
 
@@ -100,9 +106,10 @@ function buildProductTemplate(barcodeValue: string): CreateProductInput {
     price: 0,
     cost: 0,
     stock: 0,
-    category: "general",
+    category: "",
     supplier: "",
     minimumStock: 10,
+    vatTreatment: 21,
   };
 }
 
@@ -148,6 +155,7 @@ export function ProductSearch({
   onClearCart,
   onCheckout,
 }: ProductSearchProps) {
+  const { data: categories = [], isError: categoriesError, isPending: categoriesLoading } = useProductCategories();
   const [search, setSearch] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createModalMode, setCreateModalMode] = useState<CreateModalMode>("custom");
@@ -163,6 +171,7 @@ export function ProductSearch({
     splitMixedAmounts(total, ["cash", "debit_card"]),
   );
   const [editingPriceProductId, setEditingPriceProductId] = useState<string | null>(null);
+  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
   const [isResolvingBarcode, setIsResolvingBarcode] = useState(false);
 
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -283,9 +292,8 @@ export function ProductSearch({
 
     return products
       .filter((product) => {
-        return matchesSearchTokens(query, product.name, product.barcode ?? "");
-      })
-      .slice(0, 6);
+        return matchesSearchTokens(query, product.name, product.barcode ?? "", ...(product.alternateBarcodes ?? []));
+      });
   }, [products, search]);
 
   const mixedBreakdown = useMemo(
@@ -423,8 +431,32 @@ export function ProductSearch({
   return (
     <>
       <div className="min-w-0">
+        <div className="mb-4 flex justify-end">
+          <ExcelExport
+            label="Exportar venta actual"
+            options={{
+              fileName: "venta-actual",
+              sheets: () => [
+                excelFields("Resumen", {
+                  Subtotal: total,
+                  "Descuento (%)": effectiveDiscountPercent,
+                  Descuento: discountAmount,
+                  "Total a pagar": totalToPay,
+                }),
+                excelTable("Venta actual", cart, [
+                  ["Producto", (item) => item.product.name],
+                  ["Código de barras", (item) => item.product.barcode],
+                  ["Cantidad", (item) => item.quantity],
+                  ["Precio unitario", (item) => item.price],
+                  ["Subtotal", (item) => item.quantity * item.price],
+                ]),
+              ],
+            }}
+          />
+        </div>
           <Input
             ref={barcodeInputRef}
+            data-barcode-scanner="true"
             readOnly
             aria-hidden="true"
             tabIndex={-1}
@@ -452,8 +484,6 @@ export function ProductSearch({
                     event.preventDefault();
                     const query = search.trim();
 
-                    // Evita falsos "no encontrado" cuando el lector USB inyecta teclas
-                    // y el input solo llega a capturar una parte corta del código.
                     if (query.length < 4) {
                       return;
                     }
@@ -482,8 +512,17 @@ export function ProductSearch({
 
             {search.trim() ? (
               <div className="rounded-2xl border border-[var(--border)] bg-white p-2 shadow-[var(--shadow-sm)]">
+                <div className="mb-2 flex justify-end">
+                  <ExcelExport
+                    label="Exportar resultados"
+                    options={{
+                      fileName: "busqueda-pos",
+                      sheets: () => [productSheet(visibleProducts)],
+                    }}
+                  />
+                </div>
                 {visibleProducts.length ? (
-                  <div className="space-y-2">
+                  <div className="space-y-2 max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain pr-1">
                     {visibleProducts.map((product) => (
                       <button
                         type="button"
@@ -500,6 +539,11 @@ export function ProductSearch({
                           </p>
                           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
                             <span>{product.barcode ? `Código ${product.barcode}` : "Ítem manual"}</span>
+                            {product.alternateBarcodes?.length ? (
+                              <span>
+                                +{product.alternateBarcodes.length} {product.alternateBarcodes.length === 1 ? "código de barras" : "códigos de barras"}
+                              </span>
+                            ) : null}
                             <span aria-hidden="true">·</span>
                             <span
                               className={cn(
@@ -602,9 +646,35 @@ export function ProductSearch({
                           >
                             <Minus className="h-4 w-4" />
                           </Button>
-                          <span className="w-7 text-center text-sm font-semibold text-[var(--foreground)]">
-                            {item.quantity}
-                          </span>
+                          <Input
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            step={1}
+                            value={quantityDrafts[item.product.id] ?? String(item.quantity)}
+                            onChange={(event) => setQuantityDrafts((current) => ({
+                              ...current,
+                              [item.product.id]: event.target.value,
+                            }))}
+                            onBlur={(event) => {
+                              const parsed = Number.parseInt(event.currentTarget.value, 10);
+                              if (Number.isInteger(parsed) && parsed > 0) {
+                                onUpdateQuantity(item.product.id, parsed);
+                              }
+                              setQuantityDrafts((current) => {
+                                const next = { ...current };
+                                delete next[item.product.id];
+                                return next;
+                              });
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") event.currentTarget.blur();
+                            }}
+                            onClick={(event) => event.stopPropagation()}
+                            onFocus={(event) => event.currentTarget.select()}
+                            className="quantity-input h-9 w-12 border-0 bg-transparent p-0 text-center text-sm font-semibold shadow-none focus-visible:ring-0"
+                            aria-label={`Cantidad de ${item.product.name}`}
+                          />
                           <Button
                             variant="ghost"
                             size="icon"
@@ -924,17 +994,19 @@ export function ProductSearch({
                 <Label htmlFor="modal-category">Categoría</Label>
                 <Select
                   id="modal-category"
+                  required
+                  disabled={categoriesLoading || categoriesError}
                   value={createForm.category}
                   onChange={(event) =>
                     setCreateForm((previous) => ({ ...previous, category: event.target.value }))
                   }
                 >
-                  <option value="general">General</option>
-                  <option value="beverages">Bebidas</option>
-                  <option value="snacks">Snacks</option>
-                  <option value="cleaning">Limpieza</option>
-                  <option value="services">Servicios</option>
+                <option value="" disabled>{categoriesLoading ? "Cargando categorías…" : "Seleccioná una categoría"}</option>
+                {categories.filter((category) => category.active || category.name === createForm.category).map((category) => (
+                  <option key={category._id} value={category.name}>{category.name}</option>
+                ))}
                 </Select>
+              {categoriesError ? <p role="alert">No se pudieron cargar las categorías.</p> : null}
               </div>
 
               <div className="space-y-2">
@@ -1007,14 +1079,12 @@ export function ProductSearch({
               </div>
 
               <div className="space-y-2 md:col-span-2">
-                <Label htmlFor="modal-supplier">Proveedor</Label>
-                <Input
+                <Label htmlFor="modal-supplier">Proveedor (opcional)</Label>
+                <SupplierSelect
                   id="modal-supplier"
-                  placeholder="Opcional"
-                  value={createForm.supplier}
-                  onChange={(event) =>
-                    setCreateForm((previous) => ({ ...previous, supplier: event.target.value }))
-                  }
+                  supplierId={createForm.supplierId}
+                  supplier={createForm.supplier}
+                  onChange={(supplier) => setCreateForm((previous) => ({ ...previous, ...supplier }))}
                 />
               </div>
 
@@ -1026,7 +1096,7 @@ export function ProductSearch({
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={createProduct.isPending}>
+                <Button type="submit" disabled={createProduct.isPending || categoriesLoading || categoriesError}>
                   {createProduct.isPending ? <Spinner size="sm" /> : null}
                   {createProduct.isPending ? "Guardando..." : "Guardar y agregar"}
                 </Button>

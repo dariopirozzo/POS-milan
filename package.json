@@ -11,6 +11,7 @@
     "lint:frontend": "npm --prefix frontend run lint",
     "dsi": "node backend/scripts/dsi/import.cjs",
     "dsi:exportar": "python3 backend/scripts/dsi/export.py && python3 backend/scripts/dsi/incidencias.py",
-    "dsi:conciliar": "node backend/scripts/dsi/conciliar.cjs"
+    "dsi:conciliar": "node backend/scripts/dsi/conciliar.cjs",
+    "dev:tunnel": "node scripts/dev-tunnel.cjs"
   }
 }

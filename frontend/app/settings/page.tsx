@@ -1,4 +1,5 @@
 "use client";
+import { excelFields } from "@/lib/excel";
 
 import { useState } from "react";
 import { Building2, ShieldCheck, UserRound } from "lucide-react";
@@ -262,6 +263,26 @@ export default function SettingsPage() {
 
   return (
     <AppShell
+      excelExport={{
+        fileName: "configuracion",
+        disabled: !data || isLoading || isError,
+        sheets: () =>
+          data
+            ? [
+                excelFields("Negocio", {
+                  Nombre: data.business.name,
+                  Dirección: data.business.address,
+                  "Tasa IVA": data.business.taxRate,
+                  "CUIT ARCA": data.business.arcaCuil,
+                  "Entorno ARCA": data.business.arcaEnvironment,
+                }),
+                excelFields("Perfil", {
+                  Nombre: data.profile.name,
+                  Email: data.profile.email,
+                }),
+              ]
+            : [],
+      }}
       title="Configuración"
       subtitle="Perfil, seguridad y datos fiscales del negocio"
       headerVariant="settings"

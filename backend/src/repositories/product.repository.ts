@@ -12,8 +12,10 @@ interface CreateProductData {
   businessId: string;
   name: string;
   barcode?: string;
+  alternateBarcodes?: string[];
   category?: string;
   supplier?: string;
+  supplierId?: string | null;
   cost: number;
   price: number;
   stock: number;
@@ -24,8 +26,10 @@ interface CreateProductData {
 interface UpdateProductData {
   name?: string;
   barcode?: string;
+  alternateBarcodes?: string[];
   category?: string;
   supplier?: string;
+  supplierId?: string | null;
   cost?: number;
   price?: number;
   stock?: number;
@@ -81,14 +85,22 @@ export class ProductRepository {
     }).session(session || null);
   }
 
-  async updateByIdAndBusiness(productId: string, businessId: string, data: UpdateProductData) {
+  async findByAnyBarcode(businessId: string, codes: string[], excludeId?: string) {
+    return Product.findOne({
+      businessId,
+      ...(excludeId && { _id: { $ne: excludeId } }),
+      $or: [{ barcode: { $in: codes } }, { alternateBarcodes: { $in: codes } }],
+    }).select('name');
+  }
+
+  async updateByIdAndBusiness(productId: string, businessId: string, data: UpdateProductData, session?: ClientSession) {
     return Product.findOneAndUpdate(
       {
         _id: productId,
         businessId,
       },
       data,
-      { new: true }
+      { new: true, session }
     );
   }
 

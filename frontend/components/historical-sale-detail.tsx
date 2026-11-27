@@ -1,4 +1,6 @@
 "use client";
+import { ExcelExport } from "@/components/ui/excel-export";
+import { excelFields, excelTable, excelDate } from "@/lib/excel";
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -131,6 +133,38 @@ export function HistoricalSaleDetail({ id, onClose }: { id: string; onClose: () 
   return (
     <Modal label="Detalle de venta" onClose={onClose}>
       <ModalPanel className="max-w-5xl space-y-4 p-4 sm:p-6">
+        {sale ? <ExcelExport
+          options={{
+            fileName: "venta-dsi",
+            sheets: () => [
+              excelFields("Venta DSI", {
+                Número: sale.historical.number,
+                Comprobante: sale.historical.document,
+                Cliente: sale.customer?.name,
+                Fecha: excelDate(sale.createdAt),
+                Total: sale.total,
+                CAE: sale.historical.cae,
+              }),
+              excelTable("Detalle DSI", sale.items, [
+                ["Producto", (i) => i.name],
+                ["Código", (i) => i.barcode],
+                ["Cantidad", (i) => i.quantity],
+                ["Unitario neto", (i) => i.unitNet],
+                ["Neto", (i) => i.net],
+                ["IVA (%)", (i) => i.vat],
+                ["Impuesto interno", (i) => i.internalTax],
+              ]),
+              excelTable("Imputaciones", sale.allocations, [
+                ["Número", (a) => a.number],
+                ["Tipo", (a) => a.type],
+                ["Importe", (a) => a.amount],
+                ["Medios", (a) => a.methods.join(", ")],
+                ["Anulado", (a) => a.cancelled],
+              ]),
+            ],
+          }}
+        /> : null}
+
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">

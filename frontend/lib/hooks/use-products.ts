@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   createProduct,
+  createProductCategory,
+  updateProductCategory,
   deleteProduct,
   getProducts,
+  getProductCategories,
   type Product,
   type CreateProductInput,
   updateProduct,
@@ -48,6 +51,27 @@ export function useDeleteProduct() {
     mutationFn: (id: string) => deleteProduct(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["products"] });
+    },
+  });
+}
+
+export function useProductCategories() {
+  return useQuery({
+    queryKey: ["product-categories"],
+    queryFn: ({ signal }) => getProductCategories(signal),
+  });
+}
+
+export function useSaveProductCategory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name, active }: { id?: string; name: string; active?: boolean }) =>
+      id ? updateProductCategory(id, { name, active }) : createProductCategory(name),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["product-categories"] }),
+        queryClient.invalidateQueries({ queryKey: ["products"] }),
+      ]);
     },
   });
 }

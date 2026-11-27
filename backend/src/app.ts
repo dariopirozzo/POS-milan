@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import cors from 'cors';
+import { exportsRoutes } from './routes/exports.routes';
 import express from 'express';
 import { getDatabaseStatus } from './config/database';
 import { requireDatabase } from './middlewares/database.middleware';
@@ -9,6 +10,7 @@ import { authRoutes } from './routes/auth.routes';
 import { productsRoutes } from './routes/products.routes';
 import { salesRoutes } from './routes/sales.routes';
 import { purchasesRoutes } from './routes/purchases.routes';
+import { purchaseOrdersRoutes } from './routes/purchase-orders.routes';
 import { suppliersRoutes } from './routes/suppliers.routes';
 import { analyticsRoutes } from './routes/analytics.routes';
 import { cashRegisterRoutes } from './routes/cash-register.routes';
@@ -56,6 +58,7 @@ app.use(
     credentials: true,
   })
 );
+app.use('/exports', requireDatabase, exportsRoutes);
 app.use(express.json());
 
 app.get('/health', (_req, res) => {
@@ -74,6 +77,7 @@ app.use('/products', requireDatabase, productsRoutes);
 app.use('/sales', requireDatabase, salesRoutes);
 app.use('/purchases', requireDatabase, purchasesRoutes);
 app.use('/suppliers', requireDatabase, suppliersRoutes);
+app.use('/purchase-orders', requireDatabase, purchaseOrdersRoutes);
 app.use('/analytics', requireDatabase, analyticsRoutes);
 app.use('/cash-register', requireDatabase, cashRegisterRoutes);
 app.use('/customers', requireDatabase, customersRoutes);

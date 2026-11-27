@@ -35,6 +35,7 @@ export type SaleTicketPayload = {
   invoiceType: InvoiceType;
   paymentMethod: PaymentMethod;
   paymentBreakdown: PaymentAllocation[];
+  initialPayment?: number | null;
   cashRegisterSessionId: string | null;
   customer: SaleTicketCustomer | null;
   items: TicketLineItem[];
@@ -409,6 +410,15 @@ export function buildSaleTicketHtmlWithOptions(
         <span class="label">TOTAL</span>
         <span class="value">${escapeHtml(formatTicketAmount(payload.total))}</span>
       </div>
+      ${
+        payload.initialPayment != null && payload.initialPayment < payload.total
+          ? `
+      <div class="row">
+        <span class="label strong">SALDO PENDIENTE</span>
+        <span class="value strong">${escapeHtml(formatTicketAmount(roundAmount(payload.total - payload.initialPayment)))}</span>
+      </div>`
+          : ''
+      }
 
       <div class="separator"></div>
 

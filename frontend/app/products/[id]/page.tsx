@@ -24,11 +24,13 @@ export default function EditProductPage() {
         ? {
             name: product.name,
             barcode: product.barcode ?? "",
+            alternateBarcodes: product.alternateBarcodes ?? [],
             price: product.price,
             cost: product.cost,
             stock: product.stock,
-            category: product.category ?? "general",
+            category: product.category ?? "SIN RUBRO",
             supplier: product.supplier ?? "",
+            supplierId: product.supplierId,
             minimumStock: product.minimumStock,
             vatTreatment: product.vatTreatment,
           }

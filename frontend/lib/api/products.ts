@@ -15,6 +15,7 @@ type BackendProduct = {
   stock?: number;
   category?: string | null;
   supplier?: string | null;
+  supplierId?: string | null;
   minimumStock?: number;
   vatTreatment?: VatTreatment | null;
   soldCount?: number;
@@ -41,24 +42,27 @@ function mapProduct(product: BackendProduct): Product {
     price: Number(product.price ?? 0),
     cost: Number(product.cost ?? 0),
     stock: Number(product.stock ?? 0),
-    category: product.category ?? "general",
+    category: product.category ?? "SIN RUBRO",
     supplier: product.supplier ?? "",
+    supplierId: product.supplierId,
     minimumStock: Number(product.minimumStock ?? 0),
     vatTreatment: product.vatTreatment,
     soldCount: Number(product.soldCount ?? 0),
   };
 }
 
-function toBackendProductPayload(payload: CreateProductInput) {
+function toBackendProductPayload(payload: Partial<CreateProductInput>) {
   return {
     name: payload.name,
     barcode: payload.barcode?.trim() || undefined,
-    category: payload.category || undefined,
+    alternateBarcodes: payload.alternateBarcodes?.map((code) => code.trim()).filter(Boolean),
+    category: payload.category,
     cost: payload.cost,
     price: payload.price,
     stock: payload.stock,
-    supplier: payload.supplier?.trim() || undefined,
-    minimumStock: payload.minimumStock ?? 0,
+    supplier: payload.supplier?.trim(),
+    supplierId: payload.supplierId,
+    minimumStock: payload.minimumStock,
     vatTreatment: payload.vatTreatment,
   };
 }
@@ -130,7 +134,10 @@ export async function getProductByBarcode(barcode: string, signal?: AbortSignal)
 export async function createProduct(payload: CreateProductInput) {
   const response = await apiRequest<BackendProduct>("/products", {
     method: "POST",
-    body: toBackendProductPayload(payload),
+    body: {
+      ...toBackendProductPayload(payload),
+      vatTreatment: payload.vatTreatment ?? 21,
+    },
   });
 
   return mapProduct(response);
@@ -139,17 +146,7 @@ export async function createProduct(payload: CreateProductInput) {
 export async function updateProduct(id: string, payload: Partial<CreateProductInput>) {
   const response = await apiRequest<BackendProduct>(`/products/${id}`, {
     method: "PUT",
-    body: {
-      name: payload.name,
-      barcode: payload.barcode?.trim() || undefined,
-      category: payload.category,
-      cost: payload.cost,
-      price: payload.price,
-      stock: payload.stock,
-      supplier: payload.supplier?.trim() || undefined,
-      minimumStock: payload.minimumStock,
-      vatTreatment: payload.vatTreatment,
-    },
+    body: toBackendProductPayload(payload),
   });
 
   return mapProduct(response);
@@ -158,5 +155,29 @@ export async function updateProduct(id: string, payload: Partial<CreateProductIn
 export function deleteProduct(id: string) {
   return apiRequest<void>(`/products/${id}`, {
     method: "DELETE",
+  });
+}
+
+export type ProductCategory = {
+  _id: string;
+  dsiId?: number;
+  code?: string;
+  name: string;
+  active: boolean;
+};
+
+export function getProductCategories(signal?: AbortSignal) {
+  return apiRequest<ProductCategory[]>("/products/categories", { signal });
+}
+
+export function createProductCategory(name: string) {
+  return apiRequest<ProductCategory>("/products/categories", {
+    method: "POST", body: { name },
+  });
+}
+
+export function updateProductCategory(id: string, payload: { name?: string; active?: boolean }) {
+  return apiRequest<ProductCategory>(`/products/categories/${id}`, {
+    method: "PUT", body: payload,
   });
 }

@@ -38,6 +38,7 @@ type RequestOptions = {
   auth?: boolean;
   headers?: HeadersInit;
   timeoutMs?: number;
+  responseType?: "json" | "blob";
 };
 
 let hasHandledExpiredSession = false;
@@ -87,15 +88,16 @@ async function apiRequestInternal<T>(
   const authSession = options.auth === false ? null : getStoredAuthSession();
   const timeoutMs = options.timeoutMs ?? 15000;
   const isFormData = options.body instanceof FormData;
+  const isBinary = options.body instanceof Blob;
   const headers = new Headers(options.headers);
   const requestBody: BodyInit | undefined =
     options.body == null
       ? undefined
-      : isFormData
-        ? (options.body as FormData)
+      : isFormData || isBinary
+        ? (options.body as FormData | Blob)
         : JSON.stringify(options.body);
 
-  if (!isFormData) {
+  if (!isFormData && !isBinary) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -123,6 +125,8 @@ async function apiRequestInternal<T>(
     });
 
     if (response.status === 204) return undefined as T;
+
+    if (options.responseType === "blob" && response.ok) return (await response.blob()) as T;
 
     const contentType = response.headers.get("content-type") ?? "";
     const body = await response.text();
