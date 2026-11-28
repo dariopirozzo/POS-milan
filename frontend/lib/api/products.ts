@@ -7,11 +7,14 @@ export type CreateProductInput = Omit<Product, "id" | "soldCount">;
 type BackendProduct = {
   id?: string;
   _id?: string;
+  createdAt?: string;
+  updatedAt?: string;
   name?: string;
   barcode?: string | null;
   alternateBarcodes?: string[];
   price?: number;
   cost?: number;
+  profitPercentage?: number;
   stock?: number;
   category?: string | null;
   supplier?: string | null;
@@ -34,13 +37,18 @@ type ProductListResponse =
 const PRODUCTS_PAGE_SIZE = 500;
 
 function mapProduct(product: BackendProduct): Product {
+  const price = Number(product.price ?? 0);
+  const cost = Number(product.cost ?? 0);
   return {
     id: product.id ?? product._id ?? "",
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
     name: product.name ?? "",
     barcode: product.barcode ?? undefined,
     alternateBarcodes: product.alternateBarcodes,
-    price: Number(product.price ?? 0),
-    cost: Number(product.cost ?? 0),
+    price,
+    cost,
+    profitPercentage: Math.round(product.profitPercentage ?? (cost > 0 ? ((price - cost) / cost) * 100 : 0)),
     stock: Number(product.stock ?? 0),
     category: product.category ?? "SIN RUBRO",
     supplier: product.supplier ?? "",
@@ -58,6 +66,7 @@ function toBackendProductPayload(payload: Partial<CreateProductInput>) {
     alternateBarcodes: payload.alternateBarcodes?.map((code) => code.trim()).filter(Boolean),
     category: payload.category,
     cost: payload.cost,
+    profitPercentage: payload.profitPercentage,
     price: payload.price,
     stock: payload.stock,
     supplier: payload.supplier?.trim(),
@@ -104,7 +113,7 @@ export async function getProducts(signal?: AbortSignal) {
     signal?.throwIfAborted();
     const fallback = getCachedProducts();
     if (fallback.length > 0) {
-      return fallback;
+      return fallback.map(mapProduct);
     }
 
     throw error;
@@ -129,6 +138,11 @@ export async function getProductByBarcode(barcode: string, signal?: AbortSignal)
     (product) => matchesBarcode(product, normalized),
   );
   return match ? mapProduct(match) : null;
+}
+
+export async function generateProductBarcode() {
+  const { barcode } = await apiRequest<{ barcode: string }>("/products/generate-barcode", { method: "POST" });
+  return barcode;
 }
 
 export async function createProduct(payload: CreateProductInput) {

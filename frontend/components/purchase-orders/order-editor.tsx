@@ -1,6 +1,4 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelTable } from "@/lib/excel";
 
 import { AlertTriangle, ChevronLeft, ChevronRight, Download, Search, X } from "lucide-react";
 import Link from "next/link";
@@ -307,35 +305,7 @@ export function OrderEditor({ order }: { order: PurchaseOrder }) {
                 {saveState === "saving" ? "Guardando..." : saveState === "error" ? "No se pudo guardar. Reintentá." : "Guardado"}
               </span>
               <Button variant="outline" asChild><Link href="/purchase-orders">Volver</Link></Button>
-              <ExcelExport
-                options={{
-                  fileName: "pedido-filtrado",
-                  disabled: invalidRow !== null,
-                  sheets: () => [
-                    excelTable("Artículos filtrados", filtered, [
-                      ["Hoja", (row) => row.sheetName],
-                      ["Bloque", (row) => row.block],
-                      ["Código", (row) => row.code],
-                      ["Producto", (row) => row.name],
-                      ["Precio", (row) => row.price],
-                      [
-                        "Estado del precio",
-                        (row) =>
-                          row.priceStatus === "known"
-                            ? "Confirmado"
-                            : row.priceStatus === "provisional"
-                              ? "Provisional"
-                              : "Pendiente",
-                      ],
-                      ["Cantidad", (row) => quantities.get(row.id) ?? null],
-                      [
-                        "Unidad",
-                        (row) => (row.unit === "units" ? "Unidades" : "Sin confirmar"),
-                      ],
-                    ]),
-                  ],
-                }}
-              />
+              
               <Button onClick={handleDownload} disabled={downloading}>
                 <Download className="h-4 w-4" /> {downloading ? "Preparando..." : "Descargar plantilla completa"}
               </Button>

@@ -1,8 +1,6 @@
 "use client";
 import { SupplierSelect } from "@/components/products/supplier-select";
-import { productSheet } from "@/lib/excel-sheets";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelFields, excelTable } from "@/lib/excel";
+import { InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
 
 import { useProductCategories } from "@/lib/hooks/use-products";
 
@@ -37,10 +35,10 @@ import { Tooltip } from "@/components/ui/tooltip";
 import {
   type CartItem,
   type CreateProductInput,
-  type InvoiceType,
   type PaymentAllocation,
   type PaymentMethod,
   type Product,
+  type SaleInvoiceSelection,
   type SinglePaymentMethod,
 } from "@/lib/api";
 import { getProductByBarcode } from "@/lib/api/products";
@@ -61,12 +59,11 @@ type ProductSearchProps = {
   onRemove: (productId: string) => void;
   onClearCart: () => void;
   onCheckout: (payload: {
-    invoiceType: InvoiceType;
     paymentMethod: PaymentMethod;
     paymentBreakdown?: PaymentAllocation[];
     discountPercentage?: number;
     printRequested?: boolean;
-  }) => Promise<void>;
+  } & Partial<SaleInvoiceSelection>) => Promise<boolean>;
 };
 
 type ScanSource = "usb" | "manual";
@@ -105,6 +102,7 @@ function buildProductTemplate(barcodeValue: string): CreateProductInput {
     barcode: barcodeValue,
     price: 0,
     cost: 0,
+    profitPercentage: 30,
     stock: 0,
     category: "",
     supplier: "",
@@ -160,8 +158,8 @@ export function ProductSearch({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createModalMode, setCreateModalMode] = useState<CreateModalMode>("custom");
   const [createForm, setCreateForm] = useState<CreateProductInput>(() => buildProductTemplate(""));
-  const [invoiceType, setInvoiceType] = useState<InvoiceType>("consumer_final");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [showInvoiceDialog, setShowInvoiceDialog] = useState(false);
   const [discountPercent, setDiscountPercent] = useState("0");
   const [selectedMixedMethods, setSelectedMixedMethods] = useState<SinglePaymentMethod[]>([
     "cash",
@@ -271,7 +269,7 @@ export function ProductSearch({
   );
 
   useEffect(() => {
-    if (!pendingBarcodeScan || isCatalogLoading || isResolvingBarcode) {
+    if (!pendingBarcodeScan || isCatalogLoading || isResolvingBarcode || showInvoiceDialog) {
       return;
     }
 
@@ -281,7 +279,7 @@ export function ProductSearch({
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [clearPendingBarcodeScan, isCatalogLoading, isResolvingBarcode, pendingBarcodeScan, processConfirmedBarcode]);
+  }, [clearPendingBarcodeScan, isCatalogLoading, isResolvingBarcode, pendingBarcodeScan, processConfirmedBarcode, showInvoiceDialog]);
 
   const visibleProducts = useMemo(() => {
     const query = normalizeSearchText(search);
@@ -336,7 +334,7 @@ export function ProductSearch({
     cart.length > 0 &&
     cartUnits <= 100 &&
     (paymentMethod !== "mixed" ||
-      (selectedMixedMethods.length >= 2 && Math.abs(mixedTotal - total) < 0.01));
+      (mixedBreakdown.length >= 2 && Math.abs(mixedTotal - totalToPay) < 0.01));
 
   const handleMixedMethodToggle = (method: SinglePaymentMethod) => {
     setSelectedMixedMethods((current) => {
@@ -347,7 +345,7 @@ export function ProductSearch({
         : [...current, method];
 
       if (next !== current) {
-        setMixedAmounts(splitMixedAmounts(total, next));
+        setMixedAmounts(splitMixedAmounts(totalToPay, next));
       }
 
       return next;
@@ -358,7 +356,7 @@ export function ProductSearch({
     setPaymentMethod(method);
 
     if (method === "mixed") {
-      setMixedAmounts(splitMixedAmounts(total, selectedMixedMethods));
+      setMixedAmounts(splitMixedAmounts(totalToPay, selectedMixedMethods));
     }
   };
 
@@ -396,31 +394,32 @@ export function ProductSearch({
     [createForm, createProduct, handleAddProduct],
   );
 
-  const handleCheckout = async () => {
+  const submitCheckout = async (invoice?: SaleInvoiceSelection) => {
     if (!canCheckout) {
       toast.error(
         paymentMethod === "mixed"
           ? "El pago mixto necesita al menos dos medios y debe coincidir con el total"
           : "Agregá productos antes de completar la venta",
       );
-      return;
+      return false;
     }
 
-    await onCheckout({
-      invoiceType,
+    const completed = await onCheckout({
+      ...invoice,
       paymentMethod,
       paymentBreakdown: paymentMethod === "mixed" ? mixedBreakdown : undefined,
       discountPercentage: effectiveDiscountPercent,
       printRequested: true,
     });
+    if (!completed) return false;
 
-    setInvoiceType("consumer_final");
     setPaymentMethod("cash");
     setDiscountPercent("0");
     setSelectedMixedMethods(["cash", "debit_card"]);
     setMixedAmounts(splitMixedAmounts(0, ["cash", "debit_card"]));
     setSearch("");
     focusScannerInput();
+    return true;
   };
 
   const closeCreateModal = () => {
@@ -432,27 +431,7 @@ export function ProductSearch({
     <>
       <div className="min-w-0">
         <div className="mb-4 flex justify-end">
-          <ExcelExport
-            label="Exportar venta actual"
-            options={{
-              fileName: "venta-actual",
-              sheets: () => [
-                excelFields("Resumen", {
-                  Subtotal: total,
-                  "Descuento (%)": effectiveDiscountPercent,
-                  Descuento: discountAmount,
-                  "Total a pagar": totalToPay,
-                }),
-                excelTable("Venta actual", cart, [
-                  ["Producto", (item) => item.product.name],
-                  ["Código de barras", (item) => item.product.barcode],
-                  ["Cantidad", (item) => item.quantity],
-                  ["Precio unitario", (item) => item.price],
-                  ["Subtotal", (item) => item.quantity * item.price],
-                ]),
-              ],
-            }}
-          />
+          
         </div>
           <Input
             ref={barcodeInputRef}
@@ -513,13 +492,7 @@ export function ProductSearch({
             {search.trim() ? (
               <div className="rounded-2xl border border-[var(--border)] bg-white p-2 shadow-[var(--shadow-sm)]">
                 <div className="mb-2 flex justify-end">
-                  <ExcelExport
-                    label="Exportar resultados"
-                    options={{
-                      fileName: "busqueda-pos",
-                      sheets: () => [productSheet(visibleProducts)],
-                    }}
-                  />
+                  
                 </div>
                 {visibleProducts.length ? (
                   <div className="space-y-2 max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain pr-1">
@@ -851,16 +824,10 @@ export function ProductSearch({
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="sale-invoice-type">Comprobante</Label>
-                  <Select
-                    id="sale-invoice-type"
-                    className="h-11"
-                    value={invoiceType}
-                    onChange={(event) => setInvoiceType(event.target.value as InvoiceType)}
-                  >
-                    <option value="consumer_final">Consumidor final</option>
-                    <option value="fiscal_ticket">Ticket fiscal</option>
-                  </Select>
+                  <p className="text-sm font-medium">Comprobante</p>
+                  <p className="flex min-h-11 items-center text-sm" aria-live="polite">
+                    {paymentMethod === "cash" ? "Ticket interno" : "Factura por ARCA"}
+                  </p>
                 </div>
               </div>
 
@@ -911,12 +878,12 @@ export function ProductSearch({
                     <span className="text-[var(--muted)]">Asignado</span>
                     <span
                       className={
-                        Math.abs(mixedTotal - total) < 0.01
+                        Math.abs(mixedTotal - totalToPay) < 0.01
                           ? "font-semibold text-[var(--primary-strong)]"
                           : "font-semibold text-[var(--danger)]"
                       }
                     >
-                      {formatCurrency(mixedTotal)} de {formatCurrency(total)}
+                      {formatCurrency(mixedTotal)} de {formatCurrency(totalToPay)}
                     </span>
                   </div>
                 </div>
@@ -928,7 +895,10 @@ export function ProductSearch({
                   variant="success"
                   className="h-14 w-full text-base font-bold disabled:bg-[var(--eucalyptus-soft)] disabled:text-[var(--success)] disabled:opacity-100"
                   disabled={!canCheckout || isSubmitting}
-                  onClick={handleCheckout}
+                  onClick={() => {
+                    if (paymentMethod === "cash") void submitCheckout();
+                    else setShowInvoiceDialog(true);
+                  }}
                 >
                   {isSubmitting ? <Spinner size="sm" /> : <CircleCheck className="h-5 w-5" />}
                   {isSubmitting ? "Completando venta..." : `Cobrar ${formatCurrency(totalToPay)}`}
@@ -937,6 +907,14 @@ export function ProductSearch({
             </aside>
           </div>
       </div>
+
+      {showInvoiceDialog && (
+        <InvoiceCheckoutDialog
+          total={totalToPay}
+          onClose={() => setShowInvoiceDialog(false)}
+          onConfirm={submitCheckout}
+        />
+      )}
 
       {showCreateModal ? (
         <Modal label="Agregar producto" onClose={closeCreateModal}>
@@ -1010,21 +988,23 @@ export function ProductSearch({
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="modal-price">Precio</Label>
+                <Label htmlFor="modal-margin">Ganancia sobre costo (%)</Label>
                 <Input
-                  id="modal-price"
+                  id="modal-margin"
                   type="number"
-                  min="0"
-                  step="0.01"
+                  min="-100"
+                  step="1"
                   required
-                  value={createForm.price}
+                  value={createForm.profitPercentage}
                   onChange={(event) =>
                     setCreateForm((previous) => ({
                       ...previous,
-                      price: Number(event.target.value),
+                      profitPercentage: Number(event.target.value),
+                      price: Number((previous.cost * (1 + Number(event.target.value) / 100)).toFixed(2)),
                     }))
                   }
                 />
+                <p className="text-sm text-[var(--muted)]">Precio calculado: {formatCurrency(Number((createForm.cost * (1 + createForm.profitPercentage / 100)).toFixed(2)))}</p>
               </div>
 
               <div className="space-y-2">
@@ -1040,6 +1020,7 @@ export function ProductSearch({
                     setCreateForm((previous) => ({
                       ...previous,
                       cost: Number(event.target.value),
+                      price: Number((Number(event.target.value) * (1 + previous.profitPercentage / 100)).toFixed(2)),
                     }))
                   }
                 />

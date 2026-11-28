@@ -1,7 +1,5 @@
 "use client";
 
-import { ExcelExport } from "@/components/ui/excel-export";
-import { productSheet } from "@/lib/excel-sheets";
 import { useState } from "react";
 import Link from "next/link";
 import { Boxes, Pencil, Trash2 } from "lucide-react";
@@ -50,10 +48,7 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Badge variant="outline" tooltip="Cantidad de productos que coinciden con la búsqueda y los filtros actuales.">{products.length} resultados</Badge>
-            <ExcelExport options={{
-              fileName: "productos",
-              sheets: () => [productSheet(products)],
-            }} />
+            
           </div>
         </div>
       </CardHeader>
@@ -67,14 +62,12 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
                 <TableHead>Precio</TableHead>
                 <TableHead>Costo</TableHead>
                 <TableHead>Stock</TableHead>
-                <TableHead>Margen</TableHead>
+                <TableHead>Ganancia sobre costo</TableHead>
                 <TableHead className="text-right">Acciones</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {visibleProducts.length ? visibleProducts.map((product) => {
-                const margin =
-                  product.price > 0 ? ((product.price - product.cost) / product.price) * 100 : 0;
                 const lowStock = product.stock < (product.minimumStock ?? 10);
 
                 return (
@@ -103,7 +96,7 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
                         <Badge variant="default" tooltip={`Stock disponible: ${product.stock} unidades.`}>{product.stock}</Badge>
                       )}
                     </TableCell>
-                    <TableCell>{margin.toFixed(1)}%</TableCell>
+                    <TableCell>{product.profitPercentage}%</TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
                         <Button asChild variant="outline" size="icon" aria-label="Editar producto">

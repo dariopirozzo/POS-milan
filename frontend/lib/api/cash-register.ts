@@ -2,7 +2,9 @@ import { apiRequest } from "@/lib/api/client";
 import {
   type CashRegisterRangeSummary,
   type CashRegisterClosure,
+  type CashRegisterClosureDetail,
   type CashRegisterOverview,
+  type CashRegisterSession,
   type CloseCashRegisterInput,
   type OpenCashRegisterInput,
   type RegisterSupplierPaymentInput,
@@ -29,7 +31,7 @@ export function openCashRegister(payload: OpenCashRegisterInput = {}) {
 }
 
 export function closeCashRegister(sessionId: string, payload: CloseCashRegisterInput) {
-  return apiRequest<CashRegisterClosure>(`/cash-register/${sessionId}/close`, {
+  return apiRequest<CashRegisterSession>(`/cash-register/${sessionId}/close`, {
     method: "POST",
     body: payload,
   });
@@ -63,7 +65,7 @@ export function getCashRegisterClosures(limit = 100) {
 }
 
 export function getCashRegisterClosureDetail(id: string) {
-  return apiRequest<CashRegisterClosure>(`/cash-register/closures/${id}`);
+  return apiRequest<CashRegisterClosureDetail>(`/cash-register/closures/${id}`);
 }
 
 export function deleteCashRegisterClosure(id: string) {

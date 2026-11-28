@@ -10,31 +10,89 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils/appError';
 import { Supplier } from '../models/Supplier';
 import { createPaymentOrder, getPaymentOrders } from '../services/payment-orders.service';
+import { PurchaseDraft } from '../models/PurchaseDraft';
+import { Product } from '../models/Product';
+import { purchasesService } from '../services/purchases.service';
 
 const router = Router();
 
-const createPurchaseSchema = z.object({
-  body: z.object({
+const objectId = z.string().regex(/^[a-fA-F0-9]{24}$/);
+const purchaseFields = z.object({
     supplier: z.string().trim().min(2).optional(),
-    supplierId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(),
+    supplierId: objectId.optional(),
     notes: z.string().trim().max(2000).optional(),
     invoiceNumber: z.string().trim().min(1).max(100),
     items: z
       .array(
         z.object({
-          productId: z.string().regex(/^[a-fA-F0-9]{24}$/),
+          productId: objectId,
           quantity: z.number().int().positive().safe(),
           cost: z.number().finite().min(0).optional(),
-          price: z.number().finite().min(0).optional(),
+          profitPercentage: z.number().int().min(-100).optional(),
         })
       )
       .min(1).max(200),
-  }).refine(body => body.supplier || body.supplierId, 'Seleccioná un proveedor'),
+  });
+const purchaseBody = purchaseFields.refine(body => body.supplier || body.supplierId, 'Seleccioná un proveedor');
+const updatePurchaseBody = purchaseFields.omit({ supplier: true }).extend({
+  invoiceNumber: purchaseFields.shape.invoiceNumber.optional(),
+  version: z.number().int().nonnegative().safe(),
+});
+
+const createPurchaseSchema = z.object({
+  body: purchaseBody,
   params: z.object({}),
   query: z.object({}),
 });
 
 router.use(authMiddleware);
+const draftNumberText = z.union([z.string().max(100), z.number().finite()]).transform(String);
+const draftItemSchema = z.object({
+  productId: z.string().regex(/^[a-fA-F0-9]{24}$/),
+  quantity: z.number().int().positive().safe(),
+  cost: draftNumberText,
+  profitPercentage: draftNumberText,
+});
+const draftBody = z.object({ supplierId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(), supplier: z.string().max(200).default(''), invoiceNumber: z.string().max(100).default(''), notes: z.string().max(2000).default(''), items: z.array(draftItemSchema).max(200) });
+router.get('/drafts', asyncHandler(async (req, res) => {
+  if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
+  const drafts = await PurchaseDraft.find({ businessId: req.user.businessId }).sort({ updatedAt: -1 }).lean();
+  const ids = [...new Set(drafts.flatMap(draft => draft.items.map(item => String(item.productId))))];
+  const products = await Product.find({ businessId: req.user.businessId, _id: { $in: ids } }).select('name barcode price cost profitPercentage').lean();
+  const productMap = new Map(products.map(product => [String(product._id), product]));
+  res.json({ items: drafts.map(draft => ({ id: String(draft._id), supplierId: draft.supplierId ? String(draft.supplierId) : undefined, supplier: draft.supplier, invoiceNumber: draft.invoiceNumber, notes: draft.notes, items: draft.items.map(item => ({ ...item, productId: String(item.productId), product: productMap.get(String(item.productId)) })), createdAt: draft.createdAt, updatedAt: draft.updatedAt })) });
+}));
+router.put('/drafts/:id?', asyncHandler(async (req, res) => {
+  if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
+  const parsed = draftBody.safeParse(req.body); if (!parsed.success) throw new AppError('Borrador inválido', 400);
+  if (req.params.id && !Types.ObjectId.isValid(req.params.id)) throw new AppError('Identificador inválido', 400);
+  const values = parsed.data;
+  if (values.supplierId && !await Supplier.exists({ _id: values.supplierId, businessId: req.user.businessId })) throw new AppError('Proveedor no encontrado', 404);
+  const ids = values.items.map(item => item.productId);
+  if (await Product.countDocuments({ businessId: req.user.businessId, _id: { $in: ids } }) !== new Set(ids).size) throw new AppError('Hay productos que no existen', 400);
+  const draft = req.params.id
+    ? await PurchaseDraft.findOneAndUpdate(
+        { _id: req.params.id, businessId: req.user.businessId },
+        { $set: values, ...(values.supplierId ? {} : { $unset: { supplierId: 1 } }) },
+        { new: true, runValidators: true },
+      )
+    : await PurchaseDraft.create({ ...values, businessId: req.user.businessId });
+  if (!draft) throw new AppError('Borrador no encontrado', 404);
+  res.json({ id: String(draft._id), updatedAt: draft.updatedAt });
+}));
+router.post('/drafts/:id/complete', validate(createPurchaseSchema.extend({
+  params: z.object({ id: z.string().regex(/^[a-fA-F0-9]{24}$/) }),
+})), asyncHandler(async (req, res) => {
+  if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
+  const result = await purchasesService.createPurchase(req.user.businessId, purchaseBody.parse(req.body), req.params.id);
+  res.status(201).json(result);
+}));
+router.delete('/drafts/:id', asyncHandler(async (req, res) => {
+  if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
+  const result = await PurchaseDraft.deleteOne({ _id: req.params.id, businessId: req.user.businessId });
+  if (!result.deletedCount) throw new AppError('Borrador no encontrado', 404);
+  res.status(204).end();
+}));
 router.get('/', validate(z.object({
   body: z.object({}), params: z.object({}),
   query: z.object({ source: z.enum(['local', 'dsi']).optional(), page: z.string().regex(/^[1-9]\d{0,5}$/).optional() }),
@@ -174,13 +232,26 @@ router.get('/:id', validate(z.object({
   const purchase = await Purchase.findOne({ _id: req.params.id, businessId }).lean();
   if (!purchase) throw new AppError('Compra no encontrada', 404);
   const [items, supplierDetails, paymentOrders] = await Promise.all([
-    PurchaseItem.find({ purchaseId: purchase._id }).populate('productId', 'name barcode').lean(),
+    PurchaseItem.find({ purchaseId: purchase._id }).populate({
+      path: 'productId',
+      select: 'name barcode',
+      match: { businessId },
+      transform: (product, id) => product ?? { _id: id },
+    }).sort({ _id: 1 }).lean(),
     purchase.supplierId
       ? Supplier.findOne({ _id: purchase.supplierId, businessId }).select('name address phone email documentNumber').lean()
       : null,
     getPaymentOrders(businessId, 'local', req.params.id),
   ]);
   res.json({ purchase, items, supplierDetails, paymentOrders });
+}));
+router.put('/:id', validate(z.object({
+  body: updatePurchaseBody,
+  params: z.object({ id: objectId }),
+  query: z.object({ source: z.literal('local').optional() }),
+})), asyncHandler(async (req, res) => {
+  if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
+  res.json(await purchasesService.updatePurchase(req.user.businessId, req.params.id, updatePurchaseBody.parse(req.body)));
 }));
 router.post('/:id/payment-order', validate(z.object({
   body: z.object({}), params: z.object({ id: z.string().regex(/^[a-fA-F0-9]{24}$|^\d{1,10}$/) }),

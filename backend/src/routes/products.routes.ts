@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  allocateProductBarcode,
   createProduct,
   deleteProduct,
   getProducts,
@@ -45,6 +46,7 @@ const createProductSchema = z.object({
     supplierId: objectIdSchema.nullable().optional(),
     cost: z.number().min(0),
     price: z.number().min(0),
+    profitPercentage: z.number().int().min(-100).optional(),
     stock: z.number().int().min(0),
     minimumStock: z.number().int().min(0),
     vatTreatment,
@@ -64,6 +66,7 @@ const updateProductSchema = z.object({
       supplierId: objectIdSchema.nullable().optional(),
       cost: z.number().min(0).optional(),
       price: z.number().min(0).optional(),
+      profitPercentage: z.number().int().min(-100).optional(),
       stock: z.number().int().min(0).optional(),
       minimumStock: z.number().int().min(0).optional(),
       vatTreatment,
@@ -87,6 +90,7 @@ const productIdParamsSchema = z.object({
 
 router.use(authMiddleware);
 
+router.post('/generate-barcode', allocateProductBarcode);
 router.get('/categories', getProductCategories);
 router.post('/categories', validate(z.object({
   body: z.object({ name: z.string().trim().min(1).max(100) }),

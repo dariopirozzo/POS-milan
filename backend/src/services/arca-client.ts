@@ -94,6 +94,27 @@ export function getArcaEnvironment() {
   return environment;
 }
 
+export type ArcaSalesOrigin = 'pos' | 'customers';
+
+export function getArcaSalesPoints() {
+  const points = {
+    pos: Number(process.env.ARCA_POS_NUMBER?.trim() || '7'),
+    customers: Number(process.env.ARCA_CUSTOMERS_POS_NUMBER?.trim() || '12'),
+  };
+  for (const [variable, point] of [
+    ['ARCA_POS_NUMBER', points.pos],
+    ['ARCA_CUSTOMERS_POS_NUMBER', points.customers],
+  ] as const) {
+    if (!Number.isInteger(point) || point < 1 || point > 99998) {
+      throw new AppError(`Configurá un punto de venta válido en ${variable}`, 503);
+    }
+  }
+  if (points.pos === points.customers) {
+    throw new AppError('Caja y Clientes deben tener distintos puntos de venta de ARCA', 503);
+  }
+  return points;
+}
+
 export function getArcaConnection(business: Pick<IBusiness, 'arcaCuil'>) {
   const environment = getArcaEnvironment();
   const production = environment === 'production';
@@ -105,12 +126,6 @@ export function getArcaConnection(business: Pick<IBusiness, 'arcaCuil'>) {
     throw new AppError('El CUIT de la tienda debe coincidir con el CUIT emisor de producción', 503);
   }
   const cuit = Number(configuredCuit);
-
-  const pointValue = process.env.ARCA_POS_NUMBER?.trim();
-  const pointOfSale = pointValue ? Number(pointValue) : null;
-  if (pointOfSale !== null && (!Number.isInteger(pointOfSale) || pointOfSale < 1 || pointOfSale > 99998)) {
-    throw new AppError('Configurá el punto de venta habilitado en ARCA_POS_NUMBER', 503);
-  }
 
   const cert = readPem('ARCA_CERT');
   const key = readPem('ARCA_KEY');
@@ -141,7 +156,7 @@ export function getArcaConnection(business: Pick<IBusiness, 'arcaCuil'>) {
   }
   const { client, storage } = cached;
   return {
-    client, environment, cuit, pointOfSale,
+    client, environment, cuit,
     issuerName: process.env.ARCA_ISSUER_NAME?.trim() || null,
     certificateExpiresAt: expiration.toISOString(),
     authenticated: <T>(request: () => Promise<T>) => withWsaaTicket(identity, storage, request),

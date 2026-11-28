@@ -13,6 +13,7 @@ import {
 } from '../controllers/sales.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
 import { validate } from '../middlewares/validate.middleware';
+import { INVOICE_LETTERS } from '../utils/fiscal-recipient';
 
 const router = Router();
 const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/);
@@ -22,10 +23,20 @@ const paymentMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_ca
 const receiptMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_card']);
 const invoiceTypeSchema = z.enum(['consumer_final', 'fiscal_ticket']);
 
+const fiscalRecipientSchema = z.object({
+  name: z.string().trim().max(250).optional(),
+  address: z.string().trim().max(400).optional(),
+  documentType: z.number().int().positive(),
+  documentNumber: z.string().trim().min(1).max(30),
+  conditionIvaReceptorId: z.number().int().positive(),
+}).nullable().optional();
+
 const createSaleBodySchema = z
   .object({
     clientReference: z.string().trim().min(1).max(120).optional(),
     invoiceType: invoiceTypeSchema.optional(),
+    invoiceLetter: z.enum(INVOICE_LETTERS).optional(),
+    fiscalRecipient: fiscalRecipientSchema,
     paymentMethod: paymentMethodSchema,
     customerId: objectIdSchema.optional(),
     initialPayment: z.number().finite().min(0).optional(),
@@ -107,7 +118,12 @@ router.get('/history/:id', validate(saleIdParamsSchema.extend({
 router.get('/:id', validate(saleIdParamsSchema), getSaleDetail);
 router.delete('/:id', validate(saleIdParamsSchema), deleteSale);
 router.post('/:id/retry-billing', validate(retrySaleBillingSchema), retrySaleBilling);
-router.post('/:id/issue-fiscal-ticket', validate(retrySaleBillingSchema), issueFiscalTicket);
+router.post('/:id/issue-fiscal-ticket', validate(retrySaleBillingSchema.extend({
+  body: z.object({
+    invoiceLetter: z.enum(INVOICE_LETTERS).optional(),
+    fiscalRecipient: fiscalRecipientSchema,
+  }).optional(),
+})), issueFiscalTicket);
 router.post('/:id/account-receipts', validate(saleIdParamsSchema.extend({
   body: z.object({
     reference: z.string().uuid(),

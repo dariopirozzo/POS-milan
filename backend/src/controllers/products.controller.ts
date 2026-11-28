@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { createCategory, updateCategory } from '../services/categories.service';
 import { Category } from '../models/Category';
 import { productsService } from '../services/products.service';
+import { generateProductBarcode } from '../services/product-barcodes.service';
 import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils/appError';
 
@@ -28,6 +29,11 @@ export const createProduct = asyncHandler(async (req: Request, res: Response) =>
   const businessId = assertUserBusiness(req);
   const product = await productsService.createProduct(businessId, req.body);
   res.status(201).json(product);
+});
+
+export const allocateProductBarcode = asyncHandler(async (req: Request, res: Response) => {
+  const barcode = await generateProductBarcode(assertUserBusiness(req));
+  res.status(200).json({ barcode });
 });
 
 export const updateProduct = asyncHandler(async (req: Request, res: Response) => {

@@ -24,6 +24,7 @@ import type {
   BillingFailureNotification,
   DeveloperMessageNotification,
   LowStockNotification,
+  OverduePurchaseOrderNotification,
   SettingsChangeNotification,
   SystemEventNotification,
 } from "@/lib/api";
@@ -231,6 +232,30 @@ function LowStockItem({
   );
 }
 
+function OverduePurchaseOrderItem({
+  item,
+  onDismiss,
+  isDismissing,
+}: {
+  item: OverduePurchaseOrderNotification;
+  onDismiss: (notificationId: string) => void;
+  isDismissing: boolean;
+}) {
+  return (
+    <NotificationCard
+      icon={<HandCoins className="h-4 w-4" />}
+      severity={item.severity}
+      notificationId={item.id}
+      title={item.title}
+      body={item.body}
+      createdAt={item.createdAt}
+      onDismiss={onDismiss}
+      isDismissing={isDismissing}
+      action={<Button asChild size="sm" variant="outline"><Link href="/purchases">Ver compras</Link></Button>}
+    />
+  );
+}
+
 function SettingsChangeItem({
   item,
   onDismiss,
@@ -369,6 +394,7 @@ export function NotificationsMenu() {
     }
 
     const pendingBilling = data?.summary.billingFailures ?? 0;
+    const overduePurchaseOrders = data?.summary.overduePurchaseOrders ?? 0;
 
     if (pendingBilling > 0) {
       const pendingLabel = sectionCountLabel(
@@ -378,6 +404,13 @@ export function NotificationsMenu() {
       );
 
       return total === pendingBilling
+        ? `Tenés ${pendingLabel}.`
+        : `Tenés ${pendingLabel} y ${sectionCountLabel(total, "alerta", "alertas")} en total.`;
+    }
+
+    if (overduePurchaseOrders > 0) {
+      const pendingLabel = sectionCountLabel(overduePurchaseOrders, "compra sin orden de pago", "compras sin orden de pago");
+      return total === overduePurchaseOrders
         ? `Tenés ${pendingLabel}.`
         : `Tenés ${pendingLabel} y ${sectionCountLabel(total, "alerta", "alertas")} en total.`;
     }
@@ -544,6 +577,19 @@ export function NotificationsMenu() {
                     isDismissing={
                       dismissNotification.isPending && dismissNotification.variables === item.id
                     }
+                  />
+                ))}
+              </NotificationSection>
+            ) : null}
+
+            {(data?.summary.overduePurchaseOrders ?? 0) > 0 ? (
+              <NotificationSection title="Compras sin orden de pago" count={data?.summary.overduePurchaseOrders ?? 0}>
+                {data?.sections.overduePurchaseOrders.map((item) => (
+                  <OverduePurchaseOrderItem
+                    key={item.id}
+                    item={item}
+                    onDismiss={handleDismissNotification}
+                    isDismissing={dismissNotification.isPending && dismissNotification.variables === item.id}
                   />
                 ))}
               </NotificationSection>

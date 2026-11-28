@@ -27,6 +27,7 @@ export default function EditProductPage() {
             alternateBarcodes: product.alternateBarcodes ?? [],
             price: product.price,
             cost: product.cost,
+            profitPercentage: product.profitPercentage,
             stock: product.stock,
             category: product.category ?? "SIN RUBRO",
             supplier: product.supplier ?? "",
@@ -66,6 +67,7 @@ export default function EditProductPage() {
           key={product.id}
           mode="edit"
           initialValues={productFormValues}
+          updatedAt={product.updatedAt}
           isLoading={updateProduct.isPending}
           onSubmit={async (values) => {
             try {

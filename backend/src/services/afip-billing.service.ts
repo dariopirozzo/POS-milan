@@ -4,9 +4,10 @@ import { ArcaAttempt, type ArcaVoucher } from '../models/ArcaAttempt';
 import type { IBusiness } from '../models/Business';
 import type { VatTreatment } from '../models/Product';
 import { AppError } from '../utils/appError';
+import { CONSUMER_IDENTIFICATION_MINIMUM, FISCAL_IVA_LABELS, INVOICE_A_CONDITIONS, INVOICE_B_CONDITIONS, isValidFiscalDocument } from '../utils/fiscal-recipient';
 import type { SaleTicketPayload } from '../utils/receipt';
 import { roundAmount, type FiscalInvoice } from '../utils/sales';
-import { getArcaConnection, getArcaEnvironment } from './arca-client';
+import { getArcaConnection, getArcaEnvironment, getArcaSalesPoints, type ArcaSalesOrigin } from './arca-client';
 
 type Connection = ReturnType<typeof getArcaConnection> & { pointOfSale: number };
 type ArcaMessage = { Code?: number; Msg?: string };
@@ -44,6 +45,14 @@ function resolveReceiver(customer?: SaleTicketPayload['customer']) {
   const condition = customer?.conditionIvaReceptorId ?? 5;
   const type = customer?.documentType;
   const number = Number(String(customer?.documentNumber ?? '').replace(/\D/g, ''));
+  if ((type === 80 && number !== 23000000000 || type === 96) &&
+      !isValidFiscalDocument(type, String(customer?.documentNumber ?? ''))) {
+    throw new AppError(
+      type === 80 ? 'CUIT del receptor inválido. Verificá los 11 dígitos con su constancia.'
+        : 'DNI del receptor inválido. Ingresá el DNI de 7 u 8 dígitos.',
+      400,
+    );
+  }
   if (type && Number.isSafeInteger(number) && number > 0) {
     return { DocTipo: type, DocNro: number, CondicionIVAReceptorId: condition };
   }
@@ -58,8 +67,8 @@ function resolveVoucherType(receiver: ReturnType<typeof resolveReceiver>) {
     case 'monotributo':
       return 11;
     case 'ri': {
-      if ([4, 5].includes(receiver.CondicionIVAReceptorId)) return 6;
-      if ([1, 6, 13, 16].includes(receiver.CondicionIVAReceptorId) && receiver.DocTipo === 80) {
+      if (INVOICE_B_CONDITIONS.includes(receiver.CondicionIVAReceptorId)) return 6;
+      if (INVOICE_A_CONDITIONS.includes(receiver.CondicionIVAReceptorId) && receiver.DocTipo === 80) {
         const type = Number(process.env.ARCA_INVOICE_A_TYPE);
         if (type === 1 || type === 51) return type;
         throw new AppError('Configurá el código de factura A habilitado para el emisor', 503);
@@ -256,11 +265,15 @@ async function issueVoucher(
   operationKey: string,
   buildRequest: () => Omit<ArcaVoucher, 'CbteDesde' | 'CbteHasta'>,
   beforeSubmit?: () => Promise<void>,
+  replaceRecipient = false,
 ): Promise<FiscalInvoice> {
   await ArcaAttempt.init();
   const seriesPrefix = `${context.environment}:${context.cuit}:`;
   const current = await ArcaAttempt.findOne({ operationKey, current: true });
   if (current) {
+    if (replaceRecipient) {
+      throw pendingError('Hay un envío fiscal sin conciliar. Usá Reintentar para consultar el comprobante original.');
+    }
     if (!current.series.startsWith(seriesPrefix)) {
       throw pendingError('La venta tiene un intento registrado para otro ambiente o CUIT.');
     }
@@ -326,7 +339,14 @@ async function submitStoredVoucher(
   const header = result.response.FeCabResp;
   if ((detail?.Resultado === 'R' || header?.Resultado === 'R') && !detail?.CAE && !result.cae) {
     const reason = [...(result.response.Errors?.Err ?? []), ...(detail?.Observaciones?.Obs ?? [])]
-      .map(({ Code, Msg }) => [Code, Msg].filter(Boolean).join(' ')).filter(Boolean).join(' · ');
+      .map(({ Code, Msg }) => {
+        if ([10015, 10017].includes(Number(Code)) && [80, 86, 87].includes(request.DocTipo) &&
+            /padr[oó]n/i.test(Msg ?? '')) {
+          const environment = context.environment === 'homologation' ? ' de homologación' : '';
+          return `${Code} ARCA rechazó el documento del receptor en el padrón${environment}. Revisá el tipo y número en los datos fiscales de la factura.`;
+        }
+        return [Code, Msg].filter(Boolean).join(' ');
+      }).filter(Boolean).join(' · ');
     if (replay) throw pendingError('ARCA rechazó el reenvío de una emisión incierta. Se requiere conciliación.');
     await ArcaAttempt.updateOne({ _id: attemptId, state: 'pending' }, {
       $set: { state: 'rejected', current: false, rejection: reason || 'ARCA rechazó el comprobante' },
@@ -355,6 +375,12 @@ function baseVoucher(
   if (!Number.isFinite(total) || total <= 0) throw new AppError('El total debe ser mayor que cero para facturar', 400);
   const receiver = resolveReceiver(ticket?.customer);
   const type = resolveVoucherType(receiver);
+  if (ticket?.invoiceLetter && (type === 11 || (ticket.invoiceLetter === 'B') !== (type === 6))) {
+    throw new AppError(`No se puede emitir Factura ${ticket.invoiceLetter} con la condición fiscal configurada`, 400);
+  }
+  if (receiver.CondicionIVAReceptorId === 5 && receiver.DocNro === 0 && total >= CONSUMER_IDENTIFICATION_MINIMUM) {
+    throw new AppError('Identificá al consumidor final para facturar por ese importe', 400);
+  }
   return {
     CantReg: 1, PtoVta: context.pointOfSale, CbteTipo: type, Concepto: 1,
     ...receiver,
@@ -364,36 +390,41 @@ function baseVoucher(
   };
 }
 
-function issuanceConnection(business: IBusiness): Connection {
-  const context = getArcaConnection(business);
-  if (context.pointOfSale === null) {
-    throw new AppError('Configurá el punto de venta habilitado en ARCA_POS_NUMBER', 503);
-  }
-  return { ...context, pointOfSale: context.pointOfSale };
+function issuanceConnection(business: IBusiness, salesOrigin: ArcaSalesOrigin): Connection {
+  return { ...getArcaConnection(business), pointOfSale: getArcaSalesPoints()[salesOrigin] };
 }
 
 export class AfipBillingService {
   async createFiscalInvoice(input: {
     business: IBusiness;
     saleId: string;
+    salesOrigin: ArcaSalesOrigin;
     createdAt: Date;
     total: number;
     baseTicketPayload: SaleTicketPayload;
     beforeSubmit?: () => Promise<void>;
+    replaceRecipient?: boolean;
   }) {
-    const context = issuanceConnection(input.business);
+    const context = issuanceConnection(input.business, input.salesOrigin);
     const fiscalInvoice = await issueVoucher(
       context,
       `sale:${input.saleId}`,
       () => baseVoucher(context, input.business, input.createdAt, input.total, input.baseTicketPayload),
       input.beforeSubmit,
+      input.replaceRecipient,
     );
+    const condition = input.baseTicketPayload.customer?.conditionIvaReceptorId ?? 5;
+    const recipientLegend = (fiscalInvoice.voucherType === 1 || fiscalInvoice.voucherType === 51) && [6, 13, 16].includes(condition)
+      ? 'El crédito fiscal discriminado en el presente comprobante, solo podrá ser computado a efectos del Régimen de Sostenimiento e Inclusión Fiscal para Pequeños Contribuyentes de la Ley Nº 27.618.'
+      : undefined;
     return {
       billingStatus: 'billed' as const,
       billingError: null,
       fiscalInvoice,
       ticketPayload: {
         ...input.baseTicketPayload,
+        recipientIvaLabel: condition !== 5 ? FISCAL_IVA_LABELS[condition] : undefined,
+        recipientLegend,
         businessCuil: String(fiscalInvoice.issuerCuit),
         createdAt: input.createdAt.toISOString(),
         billingStatus: 'billed' as const,
@@ -405,21 +436,33 @@ export class AfipBillingService {
 
   async diagnose(business: IBusiness) {
     const context = getArcaConnection(business);
+    const pointsOfSale = getArcaSalesPoints();
     const ws = context.client.electronicBillingService;
     const status = await arcaRequest(() => ws.getServerStatus(), 'WSFEv1 no respondió al diagnóstico');
     const points = await arcaRequest(() => context.authenticated(() => ws.getSalesPoints()), 'Falló la autenticación o la consulta de puntos en ARCA');
-    if (points.errors?.err?.length) throw new AppError('ARCA rechazó la consulta autenticada del CUIT', 502);
+    const errors = points.errors?.err ?? [];
+    const unlistedInHomologation = context.environment === 'homologation' &&
+      errors.length > 0 && errors.every(({ code }) => Number(code) === 602);
+    if (errors.length && !unlistedInHomologation) {
+      throw new AppError('ARCA rechazó la consulta autenticada del CUIT', 502);
+    }
     const activePoints = (points.resultGet?.ptoVenta ?? []).filter((point) =>
       point.bloqueado !== 'S' && (!/^\d{8}$/.test(point.fechaBaja ?? '') ||
         point.fechaBaja === '00000000' || String(point.fechaBaja) > formatFiscalDate(new Date())),
     ).map(({ nro }) => Number(nro));
-    if (context.pointOfSale !== null && !activePoints.includes(context.pointOfSale)) {
-      throw new AppError('El punto configurado no figura entre los puntos activos autorizados para este CUIT', 502);
+    for (const pointOfSale of Object.values(pointsOfSale)) {
+      if (activePoints.includes(pointOfSale)) continue;
+      if (!unlistedInHomologation) {
+        throw new AppError(`El punto ${pointOfSale} no figura entre los puntos activos autorizados para este CUIT`, 502);
+      }
+      // Homologación puede admitir emisiones aunque el padrón de puntos esté vacío.
+      await latestNumber({ ...context, pointOfSale }, resolveVoucherType(resolveReceiver()));
     }
     return {
       environment: context.environment,
       cuit: context.cuit,
-      pointOfSale: context.pointOfSale,
+      pointOfSale: pointsOfSale.pos,
+      pointsOfSale,
       activePoints,
       certificateExpiresAt: context.certificateExpiresAt,
       status,
@@ -430,7 +473,7 @@ export class AfipBillingService {
     if (getArcaEnvironment() !== 'homologation') {
       throw new AppError('La emisión de prueba solo está disponible en homologación', 403);
     }
-    const context = issuanceConnection(business);
+    const context = issuanceConnection(business, 'pos');
     const fiscalInvoice = await issueVoucher(context, `test:${business._id}:${reference}`, () =>
       baseVoucher(context, business, new Date(), 100),
     );

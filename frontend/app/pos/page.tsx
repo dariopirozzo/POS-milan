@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Card } from "@/components/ui/card";
 import { LoadingState } from "@/components/ui/spinner";
-import { ApiError, type InvoiceType, type PaymentAllocation, type PaymentMethod } from "@/lib/api";
+import { ApiError, type CreateSaleInput } from "@/lib/api";
 import { useCashRegisterOverview, useOpenCashRegister } from "@/lib/hooks/use-cash-register";
 import { createSaleReceiptPreview, downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { useProducts } from "@/lib/hooks/use-products";
@@ -211,25 +211,19 @@ export default function PosPage() {
     updatePrice(productId, parsed);
   };
 
-  const handleCheckout = async (payload: {
-    invoiceType: InvoiceType;
-    paymentMethod: PaymentMethod;
-    paymentBreakdown?: PaymentAllocation[];
-    discountPercentage?: number;
-    printRequested?: boolean;
-  }) => {
+  const handleCheckout = async (payload: Omit<CreateSaleInput, "items" | "clientReference">) => {
     if (!cart.length) {
       toast.error("Agregá productos al carrito");
-      return;
+      return false;
     }
 
     if (!syncOrRejectCart()) {
-      return;
+      return false;
     }
 
     if (cartUnits > MAX_SALE_UNITS) {
       toast.error(`La venta no puede superar ${MAX_SALE_UNITS} unidades en total.`);
-      return;
+      return false;
     }
 
     const clientReference =
@@ -237,12 +231,8 @@ export default function PosPage() {
         ? crypto.randomUUID()
         : `sale-${Date.now()}`;
     const salePayload = {
+      ...payload,
       clientReference,
-      invoiceType: payload.invoiceType,
-      paymentMethod: payload.paymentMethod,
-      paymentBreakdown: payload.paymentBreakdown,
-      discountPercentage: payload.discountPercentage,
-      printRequested: payload.printRequested,
       items: cart.map((item) => ({
         productId: item.product.id,
         quantity: item.quantity,
@@ -250,73 +240,71 @@ export default function PosPage() {
       })),
     } as const;
 
-    const completeOfflineSale = async (reason: "offline" | "network_error") => {
-      const queued = queueOfflineSale({
-        reason,
-        productsById: productMap,
-        payload: salePayload,
-      });
-
+    const openCheckoutReceipt = async (sale: Parameters<typeof createSaleReceiptPreview>[0]) => {
       try {
-        const preview = await createSaleReceiptPreview(queued.receiptSale);
+        const preview = await createSaleReceiptPreview(sale);
         previewCleanupRef.current?.();
         previewCleanupRef.current = preview.cleanup ?? null;
         setReceiptPreview({ url: preview.url, fileName: preview.fileName });
       } catch {
-        await downloadSaleReceiptPdf(queued.receiptSale);
+        try {
+          await downloadSaleReceiptPdf(sale);
+        } catch {
+          toast.warning("La venta se registró. No se pudo abrir el comprobante.");
+        }
       }
+    };
 
+    const completeOfflineSale = async (reason: "offline" | "network_error") => {
+      let queued;
+      try {
+        queued = queueOfflineSale({ reason, productsById: productMap, payload: salePayload });
+      } catch {
+        toast.error("No se pudo guardar la venta en este dispositivo.");
+        return false;
+      }
       clearCart();
+      await openCheckoutReceipt(queued.receiptSale);
       toast.warning(
         `Sin internet: venta guardada localmente. Tenés ${getPendingQueuedSalesCount()} venta(s) pendiente(s) para sincronizar.`,
       );
+      return true;
     };
 
     if (!navigator.onLine) {
-      await completeOfflineSale("offline");
-      return;
+      return completeOfflineSale("offline");
     }
 
     try {
       await ensureCashRegisterOpen();
 
-      const result = await createSale.mutateAsync({
-        ...salePayload,
-        invoiceType: payload.invoiceType,
-      });
-
-      try {
-        const preview = await createSaleReceiptPreview(result.sale);
-        previewCleanupRef.current?.();
-        previewCleanupRef.current = preview.cleanup ?? null;
-        setReceiptPreview({ url: preview.url, fileName: preview.fileName });
-      } catch {
-        await downloadSaleReceiptPdf(result.sale);
-      }
+      const result = await createSale.mutateAsync(salePayload);
 
       clearCart();
+      await openCheckoutReceipt(result.sale);
 
       if (result.sale.invoiceType === "fiscal_ticket" && result.sale.billingStatus === "pending") {
         toast.warning(
-          `${result.sale.billingError ?? "Falló la conexión con ARCA. La venta quedó pendiente de facturación."} Se abrió la vista previa del ticket consumidor final.`,
+          `Venta registrada con la factura pendiente. ${result.sale.billingError ?? "Falló la conexión con ARCA."}`,
         );
       } else {
-        toast.success("Venta registrada. Se abrió la vista previa del ticket.");
+        toast.success("Venta registrada.");
       }
+      return true;
     } catch (error) {
       const isOfflineError =
         !navigator.onLine ||
-        (error instanceof Error && /timeout/i.test(error.message.toLowerCase())) ||
+        (error instanceof Error && (error.name === "TimeoutError" || /timeout/i.test(error.message))) ||
         (error instanceof TypeError && /fetch/i.test(error.message)) ||
         (error instanceof Error && /network|internet|failed to fetch/i.test(error.message.toLowerCase()));
 
       if (!isOfflineError) {
         const message = error instanceof Error ? error.message : "No se pudo registrar la venta";
         toast.error(message);
-        return;
+        return false;
       }
 
-      await completeOfflineSale(navigator.onLine ? "network_error" : "offline");
+      return completeOfflineSale(navigator.onLine ? "network_error" : "offline");
     }
   };
 

@@ -1,5 +1,4 @@
 "use client";
-import { excelTable } from "@/lib/excel";
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
@@ -49,18 +48,7 @@ export default function ProductCategoriesPage() {
 
   return (
     <AppShell
-      excelExport={{
-        fileName: "categorias",
-        disabled: isPending || isError,
-        sheets: () => [
-          excelTable("Categorías", categories, [
-            ["Nombre", (c) => c.name],
-            ["Estado", (c) => (c.active ? "Activa" : "Inactiva")],
-            ["ID DSI", (c) => c.dsiId],
-            ["Código DSI", (c) => c.code],
-          ]),
-        ],
-      }}
+      
       title="Categorías"
       subtitle="Organizá el catálogo de productos"
       headerVariant="products"

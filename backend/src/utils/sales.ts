@@ -104,6 +104,20 @@ export function normalizeSaleStatus(status?: string | null): SaleStatus {
   return 'completed';
 }
 
+export function getInitialBreakdown(sale: {
+  paymentMethod?: string | null;
+  paymentBreakdown?: PaymentAllocation[];
+  total: number;
+  initialPayment?: number;
+}) {
+  if (sale.initialPayment === 0) return [];
+  return normalizePaymentBreakdown({
+    paymentMethod: sale.paymentMethod,
+    paymentBreakdown: sale.paymentBreakdown,
+    total: sale.initialPayment ?? sale.total,
+  }).paymentBreakdown;
+}
+
 function normalizeSingleMethod(method?: string | null): SinglePaymentMethod {
   const normalized = normalizeLegacyPaymentMethod(method);
 

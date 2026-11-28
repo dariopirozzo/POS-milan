@@ -1,6 +1,4 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelFields, excelDate } from "@/lib/excel";
 
 import { useMemo, useRef } from "react";
 import { toast } from "sonner";
@@ -52,22 +50,7 @@ export function PaymentOrderModal({ order, onClose }: { order: PaymentOrder; onC
   return (
     <Modal label="Orden de pago" onClose={onClose}>
       <ModalPanel className="max-w-3xl space-y-4 p-6">
-        <ExcelExport
-          options={{
-            fileName: "orden-de-pago",
-            sheets: () => [
-              excelFields("Orden de pago", {
-                Número: order.number,
-                Fecha: excelDate(order.date),
-                Proveedor: order.supplier,
-                Comprobante: order.purchaseDocument,
-                "Número de comprobante": order.purchaseNumber,
-                Importe: order.amount,
-                Origen: order.historical ? "DSI" : "Milan",
-              }),
-            ],
-          }}
-        />
+        
 
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-xl font-semibold">Orden de pago {order.number}</h2>

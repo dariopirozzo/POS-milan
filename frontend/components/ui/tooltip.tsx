@@ -9,6 +9,7 @@ type TooltipProps = {
   content: React.ReactNode;
   children: React.ReactNode;
   className?: string;
+  triggerLabel?: string;
 };
 
 type TooltipPosition = {
@@ -17,10 +18,14 @@ type TooltipPosition = {
   placement: "top" | "bottom";
 };
 
-export function Tooltip({ content, children, className }: TooltipProps) {
+export function Tooltip({ content, children, className, triggerLabel }: TooltipProps) {
   const id = useId();
-  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
   const tooltipRef = useRef<HTMLSpanElement | null>(null);
+  const setTrigger = useCallback((element: HTMLElement | null) => {
+    triggerRef.current = element;
+  }, []);
+  const Trigger = triggerLabel ? "button" : "span";
   const [portalTarget, setPortalTarget] = useState<Element | null>(null);
   const [position, setPosition] = useState<TooltipPosition>({ left: 0, top: 0, placement: "top" });
 
@@ -55,18 +60,25 @@ export function Tooltip({ content, children, className }: TooltipProps) {
     if (!portalTarget) return;
 
     updatePosition();
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !triggerRef.current?.contains(event.target)) {
+        setPortalTarget(null);
+      }
+    };
+    if (triggerLabel) document.addEventListener("pointerdown", dismissOutside);
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     window.visualViewport?.addEventListener("resize", updatePosition);
     window.visualViewport?.addEventListener("scroll", updatePosition);
 
     return () => {
+      if (triggerLabel) document.removeEventListener("pointerdown", dismissOutside);
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
       window.visualViewport?.removeEventListener("resize", updatePosition);
       window.visualViewport?.removeEventListener("scroll", updatePosition);
     };
-  }, [portalTarget, updatePosition]);
+  }, [portalTarget, triggerLabel, updatePosition]);
 
   const showTooltip = () => {
     setPortalTarget(triggerRef.current?.closest("dialog[open]") ?? document.body);
@@ -74,9 +86,11 @@ export function Tooltip({ content, children, className }: TooltipProps) {
 
   return (
     <>
-      <span
-        ref={triggerRef}
-        tabIndex={0}
+      <Trigger
+        ref={setTrigger}
+        type={triggerLabel ? "button" : undefined}
+        tabIndex={triggerLabel ? undefined : 0}
+        aria-label={triggerLabel}
         aria-describedby={portalTarget ? id : undefined}
         className={cn(
           "inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] focus-visible:ring-offset-2",
@@ -85,13 +99,17 @@ export function Tooltip({ content, children, className }: TooltipProps) {
         onMouseEnter={showTooltip}
         onMouseLeave={() => setPortalTarget(null)}
         onFocus={showTooltip}
+        onClick={triggerLabel ? showTooltip : undefined}
         onBlur={() => setPortalTarget(null)}
         onKeyDown={(event) => {
-          if (event.key === "Escape") setPortalTarget(null);
+          if (event.key === "Escape" && portalTarget) {
+            event.preventDefault();
+            setPortalTarget(null);
+          }
         }}
       >
         {children}
-      </span>
+      </Trigger>
 
       {portalTarget
         ? createPortal(

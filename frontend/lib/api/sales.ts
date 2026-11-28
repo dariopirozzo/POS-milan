@@ -1,5 +1,5 @@
 import { apiRequest } from "@/lib/api/client";
-import { type CreateSaleInput, type SaleDetail, type SaleDetailItem, type SaleSummary } from "@/lib/api/types";
+import { type CreateSaleInput, type SaleDetail, type SaleDetailItem, type SaleInvoiceSelection, type SaleSummary } from "@/lib/api/types";
 
 export type CreateSaleResponse = {
   sale: SaleDetail;
@@ -10,7 +10,7 @@ export function createSale(payload: CreateSaleInput) {
   return apiRequest<CreateSaleResponse>("/sales", {
     method: "POST",
     body: payload,
-    timeoutMs: 8000,
+    timeoutMs: payload.invoiceLetter ? 45000 : 8000,
   });
 }
 
@@ -25,12 +25,15 @@ export function getSaleDetail(id: string) {
 export function retrySaleBilling(id: string) {
   return apiRequest<SaleDetail>(`/sales/${id}/retry-billing`, {
     method: "POST",
+    timeoutMs: 45000,
   });
 }
 
-export function issueSaleFiscalTicket(id: string) {
+export function issueSaleFiscalTicket(id: string, selection?: SaleInvoiceSelection) {
   return apiRequest<SaleDetail>(`/sales/${id}/issue-fiscal-ticket`, {
     method: "POST",
+    body: selection,
+    timeoutMs: 45000,
   });
 }
 

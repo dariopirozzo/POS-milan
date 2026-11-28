@@ -18,6 +18,7 @@ interface CreateProductData {
   supplierId?: string | null;
   cost: number;
   price: number;
+  profitPercentage?: number;
   stock: number;
   minimumStock: number;
   vatTreatment?: VatTreatment | null;
@@ -32,6 +33,7 @@ interface UpdateProductData {
   supplierId?: string | null;
   cost?: number;
   price?: number;
+  profitPercentage?: number;
   stock?: number;
   minimumStock?: number;
   vatTreatment?: VatTreatment | null;
@@ -85,12 +87,12 @@ export class ProductRepository {
     }).session(session || null);
   }
 
-  async findByAnyBarcode(businessId: string, codes: string[], excludeId?: string) {
+  async findByAnyBarcode(businessId: string, codes: string[], excludeId?: string, session?: ClientSession) {
     return Product.findOne({
       businessId,
       ...(excludeId && { _id: { $ne: excludeId } }),
       $or: [{ barcode: { $in: codes } }, { alternateBarcodes: { $in: codes } }],
-    }).select('name');
+    }).select('name').session(session ?? null);
   }
 
   async updateByIdAndBusiness(productId: string, businessId: string, data: UpdateProductData, session?: ClientSession) {

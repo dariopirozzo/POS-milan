@@ -55,7 +55,7 @@ export function useCashRegisterMonthlySummary(year: number, month: number, enabl
 }
 
 export function useCashRegisterClosureDetail(id: string | null) {
-  return useQuery<CashRegisterClosure>({
+  return useQuery({
     queryKey: ["cash-register", "closure", id],
     queryFn: () => getCashRegisterClosureDetail(id ?? ""),
     enabled: Boolean(id),

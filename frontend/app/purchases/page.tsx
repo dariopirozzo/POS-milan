@@ -1,13 +1,14 @@
 "use client";
-import { collectExcelPages, excelTable, excelDate } from "@/lib/excel";
 
-import { PurchaseDetailModal, type PurchaseRow } from "@/components/purchases/purchase-detail-modal";
+import { PurchaseDetailModal, type LocalPurchaseDetail, type PurchaseRow } from "@/components/purchases/purchase-detail-modal";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   Eye,
+  FileClock,
   Minus,
   Package,
+  Pencil,
   Plus,
   Search,
   ShoppingBasket,
@@ -36,48 +37,31 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import type { Product } from "@/lib/api";
 import { apiRequest } from "@/lib/api/client";
-import { getProductByBarcode, matchesBarcode } from "@/lib/api/products";
+import { getProductByBarcode, getProducts, matchesBarcode } from "@/lib/api/products";
 import { getSuppliers, type Supplier } from "@/lib/api/suppliers";
 import { useProducts } from "@/lib/hooks/use-products";
-import { useSettings } from "@/lib/hooks/use-settings";
 import { useUsbBarcodeScanner } from "@/lib/hooks/use-usb-barcode-scanner";
-import { downloadPurchaseOrderPdf } from "@/lib/printing/purchase-order-pdf";
 import { formatCurrency, matchesSearchTokens, normalizeSearchText } from "@/lib/utils";
 import { useStore } from "@/store/useStore";
 
 type PurchaseList = { items: PurchaseRow[]; total: number; page: number };
-type CreatePurchaseResponse = {
-  purchase: {
-    _id: string;
-    supplier: string;
-    total: number;
-    purchaseNumber?: number;
-    invoiceNumber?: string;
-    notes?: string;
-    createdAt: string;
-  };
-  itemDetails: Array<{
-    productId: string;
-    name: string;
-    barcode?: string;
-    quantity: number;
-    cost: number;
-    price: number;
-  }>;
-  supplierDetails: {
-    name: string;
-    address?: string;
-    phone?: string;
-    email?: string;
-    documentNumber?: string;
-  };
-};
-
 type PurchaseCartItem = {
   product: Product;
   quantity: number;
   cost: string;
-  price: string;
+  profitPercentage: string;
+  lineId?: string;
+  originalCost?: number;
+  unavailable?: boolean;
+};
+type PurchaseDraftRow = {
+  id: string;
+  supplierId?: string;
+  supplier: string;
+  invoiceNumber: string;
+  notes: string;
+  items: Array<{ productId: string; quantity: number; cost: string | number; profitPercentage: string | number }>;
+  updatedAt: string;
 };
 
 function getInitials(name: string) {
@@ -95,7 +79,6 @@ function normalizeBarcode(value: string) {
 
 export default function PurchasesPage() {
   const queryClient = useQueryClient();
-  const { data: settings } = useSettings();
   const setSuppressGlobalScanner = useStore((state) => state.setSuppressGlobalScanner);
 
   const [page, setPage] = useState(1);
@@ -110,6 +93,13 @@ export default function PurchasesPage() {
   const [notes, setNotes] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [isResolvingScan, setIsResolvingScan] = useState(false);
+  const [tab, setTab] = useState<"registered" | "drafts">("registered");
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<LocalPurchaseDetail | null>(null);
+  const [search, setSearch] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   const productSearchInputRef = useRef<HTMLInputElement | null>(null);
   const lastScannedRef = useRef<{ code: string; at: number } | null>(null);
@@ -118,6 +108,7 @@ export default function PurchasesPage() {
     queryKey: ["purchases", page],
     queryFn: ({ signal }) => apiRequest<PurchaseList>(`/purchases?page=${page}`, { signal }),
   });
+  const drafts = useQuery({ queryKey: ["purchase-drafts"], queryFn: ({ signal }) => apiRequest<{ items: PurchaseDraftRow[] }>("/purchases/drafts", { signal }) });
   const suppliers = useQuery({
     queryKey: ["suppliers"],
     queryFn: ({ signal }) => getSuppliers(signal),
@@ -164,8 +155,6 @@ export default function PurchasesPage() {
           matchesSearchTokens(
             query,
             product.name,
-            product.barcode ?? "",
-            ...(product.alternateBarcodes ?? []),
           ),
       )
       .slice(0, 40);
@@ -176,7 +165,7 @@ export default function PurchasesPage() {
       const existing = current.find((item) => item.product.id === product.id);
       if (existing) {
         return current.map((item) =>
-          item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item,
+          item === existing ? { ...item, quantity: item.quantity + 1 } : item,
         );
       }
       return [
@@ -184,7 +173,7 @@ export default function PurchasesPage() {
           product,
           quantity: 1,
           cost: String(product.cost ?? 0),
-          price: String(product.price ?? 0),
+          profitPercentage: String(product.profitPercentage),
         },
         ...current,
       ];
@@ -227,24 +216,17 @@ export default function PurchasesPage() {
     [addProductToCart, productsQuery.data],
   );
 
-  useUsbBarcodeScanner({
-    enabled: creating && !isResolvingScan,
-    onScan: (code) => {
-      void handleBarcodeInput(code, "usb");
-    },
-  });
-
   const updateCartItem = (
-    productId: string,
-    patch: Partial<Pick<PurchaseCartItem, "quantity" | "cost" | "price">>,
+    lineKey: string,
+    patch: Partial<Pick<PurchaseCartItem, "quantity" | "cost" | "profitPercentage">>,
   ) => {
     setCart((current) =>
-      current.map((item) => (item.product.id === productId ? { ...item, ...patch } : item)),
+      current.map((item) => ((item.lineId ?? item.product.id) === lineKey ? { ...item, ...patch } : item)),
     );
   };
 
-  const removeCartItem = (productId: string) => {
-    setCart((current) => current.filter((item) => item.product.id !== productId));
+  const removeCartItem = (lineKey: string) => {
+    setCart((current) => current.filter((item) => (item.lineId ?? item.product.id) !== lineKey));
   };
 
   const closeCreateModal = () => {
@@ -256,72 +238,169 @@ export default function PurchasesPage() {
     setCart([]);
     setNotes("");
     setInvoiceNumber("");
+    setDraftId(null);
+    setEditing(null);
   };
+
+  const saveDraft = useMutation({
+    mutationFn: () => apiRequest(draftId ? `/purchases/drafts/${draftId}` : "/purchases/drafts", {
+      method: "PUT",
+      body: {
+        supplierId: selectedSupplier?.id,
+        supplier: selectedSupplier?.name ?? supplierQuery,
+        invoiceNumber,
+        notes,
+        items: cart.map(({ product, quantity, cost, profitPercentage }) => ({
+          productId: product.id,
+          quantity,
+          cost,
+          profitPercentage,
+        })),
+      },
+    }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["purchase-drafts"] });
+      closeCreateModal();
+      setTab("drafts");
+      toast.success("Compra guardada en Pendientes.");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const openDraft = useMutation({
+    mutationFn: async (draft: PurchaseDraftRow) => {
+      const [supplierList, products] = await Promise.all([
+        queryClient.fetchQuery({ queryKey: ["suppliers"], queryFn: ({ signal }) => getSuppliers(signal) }),
+        queryClient.fetchQuery({ queryKey: ["products"], queryFn: ({ signal }) => getProducts(signal) }),
+      ]);
+      const items = draft.items.map((item) => {
+        const product = products.find((entry) => entry.id === item.productId);
+        if (!product) throw new Error("Hay productos del borrador que ya no están en el catálogo.");
+        return { product, quantity: item.quantity, cost: String(item.cost), profitPercentage: String(item.profitPercentage) };
+      });
+      return { draft, items, supplier: supplierList.find((entry) => entry.id === draft.supplierId && !entry.inactive) ?? null };
+    },
+    onSuccess: ({ draft, items, supplier }) => {
+      setDraftId(draft.id);
+      setInvoiceNumber(draft.invoiceNumber);
+      setNotes(draft.notes);
+      setSelectedSupplier(supplier);
+      setSupplierQuery(draft.supplier);
+      setCart(items);
+      setCreating(true);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const openEdit = useMutation({
+    mutationFn: async (id: string) => {
+      const [detail, supplierList, products] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: ["purchase", "local", id],
+          queryFn: ({ signal }) => apiRequest<LocalPurchaseDetail>(`/purchases/${id}?source=local`, { signal }),
+        }),
+        queryClient.fetchQuery({ queryKey: ["suppliers"], queryFn: ({ signal }) => getSuppliers(signal) }),
+        queryClient.fetchQuery({ queryKey: ["products"], queryFn: ({ signal }) => getProducts(signal) }),
+      ]);
+      const items = detail.items.map((item): PurchaseCartItem => {
+        const product = products.find((entry) => entry.id === item.productId._id);
+        return {
+          product: product ?? {
+            id: item.productId._id,
+            name: item.productId.name ?? "Producto no disponible",
+            barcode: item.productId.barcode,
+            cost: item.cost,
+            price: 0,
+            profitPercentage: 0,
+            stock: 0,
+            minimumStock: 0,
+            soldCount: 0,
+          },
+          lineId: item._id,
+          originalCost: item.cost,
+          quantity: item.quantity,
+          cost: String(item.cost),
+          profitPercentage: String(product?.profitPercentage ?? 0),
+          unavailable: !product,
+        };
+      });
+      const supplier = supplierList.find((entry) => entry.id === detail.purchase.supplierId) ?? {
+        id: detail.purchase.supplierId ?? "",
+        name: detail.purchase.supplier,
+        documentNumber: detail.supplierDetails?.documentNumber ?? "",
+        phone: detail.supplierDetails?.phone ?? "",
+        address: detail.supplierDetails?.address ?? "",
+        email: detail.supplierDetails?.email ?? "",
+        notes: "",
+        inactive: true,
+      };
+      return { detail, items, supplier };
+    },
+    onSuccess: ({ detail, items, supplier }) => {
+      setEditing(detail);
+      setInvoiceNumber(detail.purchase.invoiceNumber ?? "");
+      setNotes(detail.purchase.notes ?? "");
+      setSelectedSupplier(supplier);
+      setSupplierQuery(supplier.name);
+      setCart(items);
+      setSelected(null);
+      setCreating(true);
+    },
+    onError: (error) => toast.error(error.message),
+  });
 
   const create = useMutation({
     mutationFn: () =>
-      apiRequest<CreatePurchaseResponse>("/purchases", {
-        method: "POST",
+      apiRequest(editing ? `/purchases/${editing.purchase._id}` : draftId ? `/purchases/drafts/${draftId}/complete` : "/purchases", {
+        method: editing ? "PUT" : "POST",
         body: {
-          supplierId: selectedSupplier!.id,
-          invoiceNumber: invoiceNumber.trim(),
+          ...(editing ? { version: editing.purchase.__v ?? 0 } : {}),
+          supplierId: selectedSupplier?.id || undefined,
+          invoiceNumber: invoiceNumber.trim() || undefined,
           notes: notes.trim() || undefined,
           items: cart.map((item) => ({
             productId: item.product.id,
             quantity: item.quantity,
             cost: Number(item.cost),
-            price: Number(item.price),
+            profitPercentage: Number(item.profitPercentage) === item.product.profitPercentage
+              ? undefined
+              : Number(item.profitPercentage),
           })),
         },
       }),
-    onSuccess: (response) => {
-      const hasPriceChanges = cart.some(
-        (item) => Number(item.price) !== Number(item.product.price),
-      );
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["purchases"] });
       void queryClient.invalidateQueries({ queryKey: ["supplier-purchases"] });
-      if (hasPriceChanges) {
-        void queryClient.invalidateQueries({ queryKey: ["products"] });
+      void queryClient.invalidateQueries({ queryKey: ["products"] });
+      if (editing) {
+        void queryClient.invalidateQueries({ queryKey: ["purchase", "local", editing.purchase._id] });
+        toast.success("Cambios guardados. Stock actualizado.");
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["purchase-drafts"] });
+        toast.success("Compra registrada y catálogo actualizado.");
+        setPage(1);
       }
-
-      const orderNumber = response.purchase.invoiceNumber || (response.purchase.purchaseNumber
-        ? String(response.purchase.purchaseNumber).padStart(4, "0")
-        : response.purchase._id.slice(-6).toUpperCase());
-
-      downloadPurchaseOrderPdf({
-        orderNumber,
-        date: response.purchase.createdAt,
-        supplier: response.supplierDetails,
-        business: {
-          name: settings?.business.name ?? "Milan",
-          address: settings?.business.address ?? "",
-          cuil: settings?.business.arcaCuil ?? "",
-          email: settings?.profile.email ?? "",
-        },
-        items: response.itemDetails.map((item) => ({
-          description: item.name,
-          barcode: item.barcode,
-          quantity: item.quantity,
-          unitCost: item.cost,
-        })),
-        notes: response.purchase.notes,
-        total: response.purchase.total,
-      });
-
-      toast.success(
-        hasPriceChanges
-          ? "Compra registrada, precios actualizados y PDF generado (sin modificar stock)."
-          : "Compra registrada y comprobante PDF generado (sin modificar stock).",
-      );
       closeCreateModal();
-      setPage(1);
+      setTab("registered");
     },
     onError: (error) => toast.error(error.message),
   });
 
+  const saving = create.isPending || saveDraft.isPending;
+  const invoiceRequired = !editing || Boolean(editing.purchase.invoiceNumber);
+  const formTitle = editing ? "Editar compra" : draftId ? "Continuar compra" : "Nueva compra";
+
+  useUsbBarcodeScanner({
+    enabled: creating && !saving && !isResolvingScan,
+    onScan: (code) => {
+      void handleBarcodeInput(code, "usb");
+    },
+  });
+
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!invoiceNumber.trim()) {
+    if (saving || isResolvingScan) return;
+    if (invoiceRequired && !invoiceNumber.trim()) {
       toast.error("Ingresá el número de factura.");
       return;
     }
@@ -335,20 +414,23 @@ export default function PurchasesPage() {
     }
     const hasInvalidItem = cart.some((item) => {
       const cost = Number(item.cost);
-      const price = Number(item.price);
       return (
         !Number.isSafeInteger(item.quantity) ||
         item.quantity <= 0 ||
         item.cost.trim() === "" ||
         !Number.isFinite(cost) ||
-        cost < 0 ||
-        item.price.trim() === "" ||
-        !Number.isFinite(price) ||
-        price < 0
+        cost < 0
       );
     });
     if (hasInvalidItem) {
-      toast.error("Revisá las cantidades, costos y precios ingresados.");
+      toast.error("Revisá las cantidades y los costos ingresados.");
+      return;
+    }
+    if (cart.some((item) => {
+      const percentage = Number(item.profitPercentage);
+      return item.profitPercentage.trim() === "" || !Number.isInteger(percentage) || percentage < -100;
+    })) {
+      toast.error("Ingresá un porcentaje de ganancia entero mayor o igual a -100 para cada producto.");
       return;
     }
     create.mutate();
@@ -366,41 +448,22 @@ export default function PurchasesPage() {
       ),
     [cart],
   );
+  const stockChanges = useMemo(() => {
+    const changes = new Map<string, number>();
+    for (const item of editing?.items ?? []) {
+      const id = item.productId._id;
+      changes.set(id, (changes.get(id) ?? 0) - item.quantity);
+    }
+    for (const item of cart) {
+      const id = item.product.id;
+      changes.set(id, (changes.get(id) ?? 0) + item.quantity);
+    }
+    return changes;
+  }, [editing, cart]);
 
   return (
     <AppShell
-      excelExport={{
-        fileName: "compras",
-        disabled: purchases.isPending || purchases.isError,
-        sheets: async () => [
-          excelTable(
-            "Compras",
-            await collectExcelPages(
-              (page) => apiRequest<PurchaseList>(`/purchases?page=${page}`),
-              (row) => row.source + ":" + row.id,
-            ),
-            [
-              ["ID", (p) => p.id],
-              ["Fecha", (p) => excelDate(p.date)],
-              ["Origen", (p) => (p.source === "dsi" ? "DSI" : "Milan")],
-              ["Proveedor", (p) => p.supplier],
-              ["Comprobante", (p) => p.document],
-              ["Número", (p) => p.number],
-              ["Estado", (p) => (p.cancelled ? "Anulada" : "Vigente")],
-              [
-                "Orden de pago",
-                (p) =>
-                  p.hasPaymentOrder == null
-                    ? "Sin determinar"
-                    : p.hasPaymentOrder
-                      ? "Sí"
-                      : "No",
-              ],
-              ["Total", (p) => p.total],
-            ],
-          ),
-        ],
-      }}
+      
       title="Compras"
       subtitle="Registrá compras y consultá los comprobantes anteriores."
     >
@@ -409,17 +472,40 @@ export default function PurchasesPage() {
           <CardTitle className="flex items-center gap-2">
             <ShoppingBasket className="h-5 w-5" /> Compras
           </CardTitle>
-          <Button onClick={() => setCreating(true)}>
+          <Button disabled={openDraft.isPending || openEdit.isPending} onClick={() => setCreating(true)}>
             <Plus className="h-4 w-4" /> Nueva compra
           </Button>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="flex gap-2 border-b border-[var(--border)]">
+            <Button variant={tab === "registered" ? "default" : "ghost"} onClick={() => setTab("registered")}>Compras cargadas ({purchases.data?.total ?? 0})</Button>
+            <Button variant={tab === "drafts" ? "default" : "ghost"} onClick={() => setTab("drafts")}><FileClock className="h-4 w-4" /> Pendientes ({drafts.data?.items.length ?? 0})</Button>
+          </div>
           <p className="text-sm text-[var(--muted)]">
-            Las compras registradas no modifican el stock. Al confirmar una compra podés actualizar el precio de venta si cambió y se descarga la orden de compra en PDF.
+            Al confirmar una compra, las unidades se suman al stock. Los cambios de costo o ganancia actualizan el precio de venta.
           </p>
           <p className="text-sm text-[var(--muted)]">
             La orden de pago es un documento por el total del comprobante; no registra un pago efectivo.
           </p>
+          {tab === "drafts" ? (
+            drafts.isLoading ? <Skeleton className="h-16" /> : drafts.data?.items.length ? (
+              <div className="space-y-2">
+                {drafts.data.items.map(draft => (
+                  <div key={draft.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+                    <div>
+                      <p className="font-semibold">{draft.supplier || "Proveedor sin seleccionar"} · {draft.invoiceNumber || "Sin número de factura"}</p>
+                      <p className="text-sm text-[var(--muted)]">{draft.items.length} productos · Guardado {new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short" }).format(new Date(draft.updatedAt))}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button variant="outline" disabled={openDraft.isPending || openEdit.isPending} onClick={() => openDraft.mutate(draft)}>Continuar</Button>
+                      <Button variant="ghost" onClick={async () => { await apiRequest(`/purchases/drafts/${draft.id}`, { method: "DELETE" }); void drafts.refetch(); }}>Eliminar</Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="py-6 text-center text-sm text-[var(--muted)]">No hay compras pendientes de carga.</p>
+          ) : <>
+          <div className="grid gap-2 md:grid-cols-5"><div className="relative md:col-span-2"><Search className="absolute left-3 top-3 h-4 w-4 text-[var(--muted)]"/><Input className="pl-9" placeholder="Proveedor o número de factura" value={search} onChange={e => setSearch(e.target.value)} /></div><Input type="date" aria-label="Desde" value={dateFrom} onChange={e => setDateFrom(e.target.value)} /><Input type="date" aria-label="Hasta" value={dateTo} onChange={e => setDateTo(e.target.value)} /><select className="rounded-lg border bg-white px-3 text-sm" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="all">Todos los estados</option><option value="current">Vigentes</option><option value="cancelled">Anuladas</option><option value="payment-pending">Falta orden de pago</option></select></div>
           {purchases.isLoading ? (
             <div className="space-y-2">
               <Skeleton className="h-12" />
@@ -447,7 +533,7 @@ export default function PurchasesPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {purchases.data?.items.map((row) => (
+                  {purchases.data?.items.filter(row => { const q = normalizeSearchText(search); const date = row.date.slice(0,10); return (!q || matchesSearchTokens(q, row.supplier, row.number ?? "", row.document ?? "")) && (!dateFrom || date >= dateFrom) && (!dateTo || date <= dateTo) && (statusFilter === "all" || statusFilter === "cancelled" && row.cancelled || statusFilter === "current" && !row.cancelled || statusFilter === "payment-pending" && row.hasPaymentOrder === false); }).map((row) => (
                     <TableRow key={`${row.source}-${row.id}`}>
                       <TableCell>
                         {row.source === "dsi"
@@ -466,7 +552,7 @@ export default function PurchasesPage() {
                       </TableCell>
                       <TableCell>
                         {row.cancelled ? "—" : (
-                          <Badge variant="outline">
+                          <Badge variant={row.hasPaymentOrder === true ? "success" : row.hasPaymentOrder === false ? "destructive" : "outline"}>
                             {row.hasPaymentOrder === true ? "Orden de pago asociada"
                               : row.hasPaymentOrder === false ? "Falta orden de pago"
                               : "No se pudo verificar"}
@@ -474,9 +560,14 @@ export default function PurchasesPage() {
                         )}
                       </TableCell>
                       <TableCell className="space-x-2 whitespace-nowrap text-right">
-                        <Button size="sm" variant="outline" onClick={() => setSelected(row)}>
+                        <Button size="sm" variant="outline" disabled={openEdit.isPending || openDraft.isPending} onClick={() => setSelected(row)}>
                           <Eye className="h-4 w-4" /> Ver
                         </Button>
+                        {row.source === "local" && (
+                          <Button size="sm" variant="outline" disabled={openEdit.isPending || openDraft.isPending} onClick={() => openEdit.mutate(row.id)}>
+                            <Pencil className="h-4 w-4" /> Editar
+                          </Button>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -510,32 +601,34 @@ export default function PurchasesPage() {
               Siguiente
             </Button>
           </div>
+          </>}
         </CardContent>
       </Card>
 
       {creating && (
         <Modal
-          label="Nueva compra"
+          label={formTitle}
           onClose={() => {
-            if (!create.isPending) closeCreateModal();
+            if (!saving && !isResolvingScan) closeCreateModal();
           }}
         >
           <ModalPanel className="max-w-5xl">
             <form onSubmit={submit} className="flex flex-col">
+              <fieldset disabled={saving} className="flex min-w-0 flex-col">
               <div className="flex items-start justify-between gap-3 border-b px-4 py-4 sm:px-6">
                 <div>
-                  <h2 className="text-xl font-semibold">Nueva compra</h2>
+                  <h2 className="text-xl font-semibold">{formTitle}</h2>
                   <p className="mt-1 text-sm text-[var(--muted)]">
-                    Buscá el proveedor, escaneá o agregá productos y generá la orden de compra en PDF.
+                    {editing ? "Actualizá los productos y las cantidades recibidas." : "Seleccioná el proveedor y agregá los productos de la compra."}
                   </p>
                 </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  disabled={create.isPending}
+                  disabled={saving || isResolvingScan}
                   onClick={closeCreateModal}
-                  aria-label="Cerrar nueva compra"
+                  aria-label="Cerrar formulario de compra"
                 >
                   <X className="h-5 w-5" />
                 </Button>
@@ -549,7 +642,7 @@ export default function PurchasesPage() {
 
               <div className="border-b px-4 py-4 sm:px-6">
                 <Label htmlFor="invoice-number">Número de factura</Label>
-                <Input id="invoice-number" value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} required maxLength={100} placeholder="Ingresá el número de factura" />
+                <Input id="invoice-number" value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} required={invoiceRequired} maxLength={100} placeholder="Ingresá el número de factura" />
               </div>
               <div className="border-b px-4 py-4 sm:px-6">
                 <Label htmlFor="purchase-supplier-search">Proveedor</Label>
@@ -747,18 +840,25 @@ export default function PurchasesPage() {
                   <div className="max-h-96 space-y-3 overflow-y-auto overscroll-contain pr-1 md:max-h-[26rem]">
                     {cart.length ? (
                       cart.map((item) => {
+                        const lineKey = item.lineId ?? item.product.id;
                         const unitCost = Number(item.cost);
-                        const unitPrice = Number(item.price);
-                        const priceChanged =
-                          item.price.trim() !== "" &&
-                          Number.isFinite(unitPrice) &&
-                          unitPrice !== item.product.price;
+                        const percentage = Number(item.profitPercentage);
+                        const validPricing = item.cost.trim() !== "" && Number.isFinite(unitCost) && unitCost >= 0
+                          && item.profitPercentage.trim() !== "" && Number.isInteger(percentage) && percentage >= -100;
+                        const changedPercentage = percentage !== item.product.profitPercentage;
+                        const shouldUpdatePricing = item.originalCost === undefined || unitCost !== item.originalCost || changedPercentage;
+                        const shouldReprice = shouldUpdatePricing && (unitCost !== item.product.cost
+                          || (unitCost > 0 && changedPercentage));
+                        const unitPrice = shouldReprice
+                          ? Number((unitCost * (1 + percentage / 100)).toFixed(2))
+                          : item.product.price;
+                        const priceChanged = unitPrice !== item.product.price;
                         const lineTotal =
                           item.quantity * (Number.isFinite(unitCost) ? unitCost : 0);
 
                         return (
                           <div
-                            key={item.product.id}
+                            key={lineKey}
                             className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-3"
                           >
                             <div className="flex items-start justify-between gap-3">
@@ -774,7 +874,10 @@ export default function PurchasesPage() {
                                     {item.product.name}
                                   </p>
                                   <p className="text-xs text-[var(--muted)]">
-                                    {item.product.barcode || "Sin código"} · Stock actual: {item.product.stock}
+                                    {item.product.barcode || "Sin código"}
+                                    {item.unavailable
+                                      ? " · Fuera del catálogo"
+                                      : ` · Stock actual: ${item.product.stock} · Al guardar: ${item.product.stock + (stockChanges.get(item.product.id) ?? 0)}`}
                                   </p>
                                 </div>
                               </div>
@@ -783,7 +886,7 @@ export default function PurchasesPage() {
                                 size="icon"
                                 variant="ghost"
                                 aria-label={`Quitar ${item.product.name}`}
-                                onClick={() => removeCartItem(item.product.id)}
+                                onClick={() => removeCartItem(lineKey)}
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>
@@ -791,7 +894,7 @@ export default function PurchasesPage() {
 
                             <div className="mt-3 grid gap-3 sm:grid-cols-3">
                               <div className="space-y-1">
-                                <Label htmlFor={`qty-${item.product.id}`} className="text-xs">
+                                <Label htmlFor={`qty-${lineKey}`} className="text-xs">
                                   Cantidad
                                 </Label>
                                 <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white p-1">
@@ -801,9 +904,9 @@ export default function PurchasesPage() {
                                     variant="ghost"
                                     className="h-7 w-7 rounded-lg"
                                     aria-label={`Restar ${item.product.name}`}
-                                    disabled={item.quantity <= 1}
+                                    disabled={item.unavailable || item.quantity <= 1}
                                     onClick={() =>
-                                      updateCartItem(item.product.id, {
+                                      updateCartItem(lineKey, {
                                         quantity: Math.max(1, item.quantity - 1),
                                       })
                                     }
@@ -811,15 +914,16 @@ export default function PurchasesPage() {
                                     <Minus className="h-3.5 w-3.5" />
                                   </Button>
                                   <Input
-                                    id={`qty-${item.product.id}`}
+                                    id={`qty-${lineKey}`}
                                     type="number"
                                     min={1}
                                     step={1}
+                                    disabled={item.unavailable}
                                     value={item.quantity}
                                     onChange={(event) => {
                                       const parsed = Number(event.target.value);
                                       if (Number.isSafeInteger(parsed) && parsed > 0) {
-                                        updateCartItem(item.product.id, { quantity: parsed });
+                                        updateCartItem(lineKey, { quantity: parsed });
                                       }
                                     }}
                                     className="h-7 w-full min-w-0 border-0 bg-transparent p-0 text-center text-sm font-semibold shadow-none focus:outline-none"
@@ -830,8 +934,9 @@ export default function PurchasesPage() {
                                     variant="ghost"
                                     className="h-7 w-7 rounded-lg"
                                     aria-label={`Sumar ${item.product.name}`}
+                                    disabled={item.unavailable}
                                     onClick={() =>
-                                      updateCartItem(item.product.id, {
+                                      updateCartItem(lineKey, {
                                         quantity: item.quantity + 1,
                                       })
                                     }
@@ -842,50 +947,49 @@ export default function PurchasesPage() {
                               </div>
 
                               <div className="space-y-1">
-                                <Label htmlFor={`cost-${item.product.id}`} className="text-xs">
+                                <Label htmlFor={`cost-${lineKey}`} className="text-xs">
                                   Costo unitario
                                 </Label>
                                 <Input
-                                  id={`cost-${item.product.id}`}
+                                  id={`cost-${lineKey}`}
                                   type="number"
                                   min={0}
-                                  step={0.01}
+                                  step={editing ? "any" : 0.01}
                                   required
+                                  disabled={item.unavailable}
                                   value={item.cost}
-                                  onChange={(event) =>
-                                    updateCartItem(item.product.id, { cost: event.target.value })
-                                  }
+                                  onChange={(event) => updateCartItem(lineKey, {
+                                    cost: event.target.value,
+                                  })}
                                 />
                               </div>
 
                               <div className="space-y-1">
-                                <Label htmlFor={`price-${item.product.id}`} className="text-xs">
-                                  Precio venta
+                                <Label htmlFor={`profit-${lineKey}`} className="text-xs">
+                                  Ganancia sobre costo (%)
                                 </Label>
                                 <Input
-                                  id={`price-${item.product.id}`}
+                                  id={`profit-${lineKey}`}
                                   type="number"
-                                  min={0}
-                                  step={0.01}
+                                  min={-100}
+                                  step={1}
                                   required
-                                  value={item.price}
-                                  onChange={(event) =>
-                                    updateCartItem(item.product.id, { price: event.target.value })
-                                  }
+                                  disabled={item.unavailable}
+                                  value={item.profitPercentage}
+                                  onChange={(event) => updateCartItem(lineKey, {
+                                    profitPercentage: event.target.value,
+                                  })}
                                 />
+                                {!item.unavailable && validPricing && Number.isFinite(unitPrice) && (
+                                  <p className={priceChanged ? "text-xs font-medium text-amber-700" : "text-xs text-[var(--muted)]"}>
+                                    {priceChanged ? "Nuevo precio de venta" : "Precio de venta actual"}: {formatCurrency(unitPrice)}
+                                    {priceChanged && ` (antes ${formatCurrency(item.product.price)})`}
+                                  </p>
+                                )}
                               </div>
                             </div>
 
-                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                              {priceChanged ? (
-                                <span className="font-medium text-amber-700">
-                                  Se actualizará el precio de venta (antes {formatCurrency(item.product.price)})
-                                </span>
-                              ) : (
-                                <span className="text-[var(--muted)]">
-                                  Precio catálogo sin cambios
-                                </span>
-                              )}
+                            <div className="mt-2.5 flex justify-end">
                               <span className="text-sm font-semibold tabular-nums text-[var(--foreground)]">
                                 Subtotal: {formatCurrency(lineTotal)}
                               </span>
@@ -919,7 +1023,7 @@ export default function PurchasesPage() {
               <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t bg-white px-4 py-3 sm:px-6">
                 <div aria-live="polite">
                   <p className="text-xs text-[var(--muted)]">
-                    {cartUnits} {cartUnits === 1 ? "unidad" : "unidades"} · No modifica el stock
+                    {cartUnits} {cartUnits === 1 ? "unidad" : "unidades"} {editing ? "en la compra" : "para ingresar al stock"}
                   </p>
                   <p className="text-xl font-semibold tabular-nums">
                     Total: {formatCurrency(cartTotal)}
@@ -929,31 +1033,48 @@ export default function PurchasesPage() {
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={create.isPending}
+                    disabled={saving || isResolvingScan}
                     onClick={closeCreateModal}
                   >
                     Cancelar
                   </Button>
+                  {!editing && <Button
+                    type="button"
+                    variant="outline"
+                    disabled={saving || isResolvingScan}
+                    onClick={() => saveDraft.mutate()}
+                  >
+                    {saveDraft.isPending ? "Guardando..." : "Guardar y continuar luego"}
+                  </Button>}
                   <Button
                     type="submit"
                     disabled={
-                      create.isPending ||
+                      saving ||
+                      isResolvingScan ||
                       suppliers.isLoading ||
                       productsQuery.isLoading ||
                       suppliers.isError ||
                       productsQuery.isError
                     }
                   >
-                    {create.isPending ? "Registrando..." : "Registrar compra"}
+                    {create.isPending ? "Guardando..." : editing ? "Guardar cambios" : "Guardar y terminar"}
                   </Button>
                 </div>
               </div>
+              </fieldset>
             </form>
           </ModalPanel>
         </Modal>
       )}
 
-      {selected && <PurchaseDetailModal selected={selected} onClose={() => setSelected(null)} />}
+      {selected && (
+        <PurchaseDetailModal
+          selected={selected}
+          onClose={() => setSelected(null)}
+          onEdit={selected.source === "local" ? () => openEdit.mutate(selected.id) : undefined}
+          isOpeningEditor={openEdit.isPending}
+        />
+      )}
     </AppShell>
   );
 }

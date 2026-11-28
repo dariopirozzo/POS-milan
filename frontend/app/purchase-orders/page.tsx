@@ -1,5 +1,4 @@
 "use client";
-import { excelTable, excelDate } from "@/lib/excel";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, FileSpreadsheet, Trash2, Upload } from "lucide-react";
@@ -42,22 +41,7 @@ export default function PurchaseOrdersPage() {
 
   return (
     <AppShell
-      excelExport={{
-        fileName: "pedidos",
-        disabled: orders.isPending || orders.isError,
-        sheets: () => [
-          excelTable("Pedidos", orders.data?.items ?? [], [
-            ["ID", (o) => o.id],
-            ["Archivo", (o) => o.fileName],
-            ["Lista", (o) => o.list.label],
-            ["Vigencia", (o) => o.list.validity],
-            ["Renglones pedidos", (o) => o.orderedLines],
-            ["Cantidades previas", (o) => o.preloadedCount],
-            ["Creado", (o) => excelDate(o.createdAt)],
-            ["Actualizado", (o) => excelDate(o.updatedAt)],
-          ]),
-        ],
-      }}
+      
       title="Pedidos"
       subtitle="Armá pedidos a proveedores sobre su propio archivo de Excel."
     >

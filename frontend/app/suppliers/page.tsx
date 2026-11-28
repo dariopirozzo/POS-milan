@@ -1,7 +1,4 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelTable, excelDate } from "@/lib/excel";
-import { supplierSheet } from "@/lib/excel-sheets";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, Pencil, Plus, Search, Truck } from "lucide-react";
@@ -63,11 +60,7 @@ export default function SuppliersPage() {
   );
   return (
     <AppShell
-      excelExport={{
-        fileName: "proveedores",
-        disabled: suppliers.isPending || suppliers.isError,
-        sheets: () => [supplierSheet(filtered)],
-      }}
+      
       title="Proveedores"
       subtitle="Gestioná los proveedores de tu negocio."
     >
@@ -94,32 +87,7 @@ export default function SuppliersPage() {
           {([["CUIT / documento", viewing.documentNumber], ["Teléfono", viewing.phone], ["Correo electrónico", viewing.email], ["Dirección", viewing.address]] as const).map(([label, value]) => <div key={label}><dt className="text-[var(--muted)]">{label}</dt><dd className="font-medium">{value || "—"}</dd></div>)}
           {viewing.notes && <div className="sm:col-span-2"><dt className="text-[var(--muted)]">Notas</dt><dd>{viewing.notes}</dd></div>}
         </dl>
-        <ExcelExport
-          options={{
-            fileName: "detalle-proveedor",
-            disabled: purchases.isPending || purchases.isError,
-            sheets: () => [
-              supplierSheet([viewing]),
-              excelTable("Compras", purchases.data?.items ?? [], [
-                ["Fecha", (p) => excelDate(p.date)],
-                ["Comprobante", (p) => p.document],
-                ["Número", (p) => p.number],
-                ["Total", (p) => p.total],
-                ["Estado", (p) => (p.cancelled ? "Anulada" : "Vigente")],
-              ]),
-              excelTable(
-                "Órdenes de pago",
-                (purchases.data?.items ?? []).flatMap((p) => p.paymentOrders ?? []),
-                [
-                  ["Número", (o) => o.number],
-                  ["Fecha", (o) => excelDate(o.date)],
-                  ["Comprobante", (o) => o.purchaseNumber],
-                  ["Importe", (o) => o.amount],
-                ],
-              ),
-            ],
-          }}
-        />
+        
         <h3 className="font-semibold">Compras y órdenes de pago</h3>
         {purchases.isLoading ? <p>Cargando compras...</p> : purchases.isError ? <p role="alert">No se pudieron cargar las compras.</p> : (
           <div className="max-h-80 overflow-auto rounded-xl border border-[var(--border)]"><Table><TableHeader><TableRow><TableHead>Fecha</TableHead><TableHead>Comprobante</TableHead><TableHead>Importe</TableHead><TableHead>Orden de pago</TableHead><TableHead /></TableRow></TableHeader>

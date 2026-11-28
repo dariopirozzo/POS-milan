@@ -169,6 +169,7 @@ saleSchema.index({ businessId: 1, createdByUserId: 1, createdAt: -1 });
 saleSchema.index({ businessId: 1, customerId: 1, createdAt: -1 });
 saleSchema.index({ businessId: 1, salesPointCode: 1, createdAt: -1 });
 saleSchema.index({ businessId: 1, cashRegisterSessionId: 1, createdAt: -1 });
+saleSchema.index({ businessId: 1, 'accountReceipts.sessionId': 1 });
 saleSchema.index(
   { businessId: 1, clientReference: 1 },
   { unique: true, partialFilterExpression: { clientReference: { $exists: true, $type: 'string' } } }

@@ -1,25 +1,26 @@
 "use client";
 
 import { jsPDF } from "jspdf";
+import { CASH_REGISTER_PAYMENT_LABELS } from "@/lib/cash-register-detail";
 import type { CashRegisterClosure } from "@/lib/api/types";
 import type { HistoricalShift } from "@/lib/api/cash-register";
+import {
+  THERMAL_CONTENT_WIDTH_MM as contentWidth,
+  THERMAL_MARGIN_MM as margin,
+  THERMAL_PAPER_WIDTH_MM as width,
+  thermalPageSizingScript,
+} from "@/lib/printing/thermal-paper";
 
 export type CashRegisterTicket = CashRegisterClosure | HistoricalShift;
 
 const brand = "Milan";
-const width = 80;
-const margin = 4;
-const contentWidth = width - 2 * margin;
+const maxValueWidth = contentWidth * 0.52;
 const amounts = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dateTime = new Intl.DateTimeFormat("es-AR", {
   timeZone: "America/Argentina/Buenos_Aires",
   day: "2-digit", month: "2-digit", year: "numeric",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
-
-const paymentLabels = {
-  cash: "Efectivo", transfer: "Transferencia", credit_card: "Tarjeta de crédito", debit_card: "Débito",
-};
 
 type Row = [label: string, value: string];
 type Section = { title?: string; rows: Row[] };
@@ -41,12 +42,12 @@ function amount(value: number | null | undefined) {
 }
 
 function paymentRows(totals: CashRegisterClosure["paymentTotals"]): Row[] {
-  return Object.entries(paymentLabels).map(([key, label]) => [label, amount(totals[key as keyof typeof totals])]);
+  return Object.entries(CASH_REGISTER_PAYMENT_LABELS).map(([key, label]) => [label, amount(totals[key as keyof typeof totals])]);
 }
 
 export function cashRegisterTicketPayments(closure: CashRegisterTicket) {
   if (isHistoricalCashTicket(closure)) return closure.payments ?? [];
-  return Object.entries(paymentLabels).map(([code, label]) => ({
+  return Object.entries(CASH_REGISTER_PAYMENT_LABELS).map(([code, label]) => ({
     code, label, amount: closure.paymentTotals[code as keyof typeof closure.paymentTotals] ?? 0,
   }));
 }
@@ -111,11 +112,12 @@ function layoutPdf(closure: CashRegisterTicket) {
   for (const section of sections) {
     dividers.push(y - 2);
     y += 3;
-    if (section.title) center(section.title.toUpperCase(), 9);
+    if (section.title) center(section.title.toUpperCase(), 8);
     measure.setFontSize(8);
     for (const [label, value] of section.rows) {
-      const left = measure.splitTextToSize(label, 33) as string[];
-      const right = measure.splitTextToSize(value, 35) as string[];
+      const valueWidth = Math.min(maxValueWidth, measure.getTextWidth(value));
+      const left = measure.splitTextToSize(label, contentWidth - valueWidth - 2) as string[];
+      const right = measure.splitTextToSize(value, maxValueWidth) as string[];
       const count = Math.max(left.length, right.length);
       left.forEach((text, i) => lines.push({ text, x: margin, y: y + i * 4, size: 8, align: "left" }));
       right.forEach((text, i) => lines.push({ text, x: width - margin, y: y + i * 4, size: 8, align: "right" }));
@@ -126,29 +128,29 @@ function layoutPdf(closure: CashRegisterTicket) {
   dividers.push(y - 2);
   y += 3;
   center(brand, 12);
-  return { lines, dividers, height: Math.max(81, Math.ceil(y + 3)) };
+  return { lines, dividers, height: Math.ceil(y + 10) };
 }
 
 export function buildCashRegisterClosureReceiptHtml(closure: CashRegisterTicket) {
   const { title, code, sections } = buildTicket(closure);
-  const { height } = layoutPdf(closure);
   return `<!doctype html>
 <html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} ${escapeHtml(code)}</title>
 <style>
   * { box-sizing:border-box }
   body { margin:0; background:#fff; color:#111; font: bold 8pt/1.3 "Courier New",monospace; }
-  main { width:80mm; max-width:100%; padding:5mm 4mm; margin:auto; }
+  main { width:${width}mm; padding:5mm ${margin}mm 10mm; margin:auto; }
   header, footer, h3 { text-align:center; }
   h1, h2, h3, p { margin:0 0 1mm; }
   h1 { font-size:16pt; }
   h2 { font-size:11pt; text-transform:uppercase; }
   h3 { font-size:9pt; text-transform:uppercase; }
   section, footer { border-top:1px dashed #111; margin-top:2mm; padding-top:2mm; }
-  .row { display:grid; grid-template-columns:minmax(0,33fr) minmax(0,35fr); gap:2mm; margin-bottom:1mm; overflow-wrap:anywhere; }
-  .value { text-align:right; }
+  .row { display:flex; justify-content:space-between; gap:2mm; margin-bottom:1mm; overflow-wrap:anywhere; }
+  .row span { min-width:0; }
+  .value { flex:none; max-width:52%; text-align:right; }
   footer { font-size:12pt; }
-  @page { size:80mm ${height}mm; margin:0; }
+  @page { margin:0; }
   @media print { main { max-width:none; margin:0; } }
 </style></head>
 <body><main aria-label="Ticket de caja">
@@ -156,10 +158,10 @@ export function buildCashRegisterClosureReceiptHtml(closure: CashRegisterTicket)
 ${sections.map(section => `<section>${section.title ? `<h3>${section.title}</h3>` : ""}${section.rows.map(([label, value]) =>
   `<div class="row"><span>${escapeHtml(label)}</span><span class="value">${escapeHtml(value)}</span></div>`).join("")}</section>`).join("")}
 <footer>${brand}</footer>
-</main></body></html>`;
+</main>${thermalPageSizingScript}</body></html>`;
 }
 
-export function downloadCashRegisterClosureReceiptPdf(closure: CashRegisterTicket) {
+export function buildCashRegisterClosureReceiptPdf(closure: CashRegisterTicket) {
   const { height, lines, dividers } = layoutPdf(closure);
   const doc = new jsPDF({ unit: "mm", format: [width, height], orientation: "portrait" });
   doc.setFont("courier", "bold");
@@ -169,5 +171,9 @@ export function downloadCashRegisterClosureReceiptPdf(closure: CashRegisterTicke
     doc.setFontSize(line.size);
     doc.text(line.text, line.x, line.y, { align: line.align });
   }
-  doc.save(`ticket-caja-${cashRegisterTicketCode(closure)}.pdf`);
+  return doc;
+}
+
+export function downloadCashRegisterClosureReceiptPdf(closure: CashRegisterTicket) {
+  buildCashRegisterClosureReceiptPdf(closure).save(`ticket-caja-${cashRegisterTicketCode(closure)}.pdf`);
 }

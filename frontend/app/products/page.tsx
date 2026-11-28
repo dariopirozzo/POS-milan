@@ -1,6 +1,4 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { productSheet } from "@/lib/excel-sheets";
 
 import { matchesBarcode } from "@/lib/api/products";
 
@@ -45,6 +43,7 @@ function buildScannedProduct(barcode: string): CreateProductInput {
     barcode,
     price: 0,
     cost: 0,
+    profitPercentage: 30,
     stock: 0,
     category: "",
     supplier: "",
@@ -134,17 +133,9 @@ export default function ProductsPage() {
     }
 
     return activeAttentionProducts.filter((product) =>
-      [
-        product.name,
-        product.barcode ?? "",
-        ...(product.alternateBarcodes ?? []),
-        product.supplier ?? "",
-        product.category ?? "",
-        categoryLabel(product.category),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(normalizedSearch),
+      matchesBarcode(product, normalizedSearch) ||
+      [product.name, product.supplier ?? "", product.category ?? "", categoryLabel(product.category)]
+        .join(" ").toLowerCase().includes(normalizedSearch),
     );
   }, [activeAttentionProducts, lowStockSearch]);
   const visibleLowStockProducts = lowStockSearchResults.slice(0, 6);
@@ -247,14 +238,8 @@ export default function ProductsPage() {
         return true;
       }
 
-      return matchesSearchTokens(
-        search,
-        product.name,
-        product.barcode ?? "",
-        ...(product.alternateBarcodes ?? []),
-        product.supplier ?? "",
-        category,
-        categoryLabel(category),
+      return matchesBarcode(product, search.trim()) || matchesSearchTokens(
+        search, product.name, product.supplier ?? "", category, categoryLabel(category),
       );
     });
   }, [categoryFilter, products, search]);
@@ -283,14 +268,7 @@ export default function ProductsPage() {
                   </p>
                 </div>
               </div>
-              <ExcelExport
-                label="Exportar atención"
-                options={{
-                  fileName: "productos-atencion",
-                  disabled: isLoading || isError,
-                  sheets: () => [productSheet(lowStockSearchResults)],
-                }}
-              />
+              
               <Button asChild className="bg-[#6552ad] hover:bg-[#554498]">
                 <Link href="/products/new"><PackagePlus className="h-4 w-4" />Agregar producto</Link>
               </Button>
@@ -581,6 +559,7 @@ export default function ProductsPage() {
                       alternateBarcodes: scannerModal.product.alternateBarcodes ?? [],
                       price: scannerModal.product.price,
                       cost: scannerModal.product.cost,
+                      profitPercentage: scannerModal.product.profitPercentage,
                       stock: scannerModal.product.stock,
                       category: scannerModal.product.category ?? "SIN RUBRO",
                       supplier: scannerModal.product.supplier ?? "",

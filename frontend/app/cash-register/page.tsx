@@ -1,18 +1,13 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelFields, excelTable, excelDate } from "@/lib/excel";
-import { saleDetailSheets } from "@/lib/excel-sheets";
 
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  CircleDollarSign,
   Clock3,
-  HandCoins,
   Pencil,
   Plus,
   RotateCcw,
@@ -21,7 +16,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { getCashRegisterHistory, getHistoricalShift } from "@/lib/api/cash-register";
+import { CashRegisterSummary } from "@/components/cash-register/cash-register-summary";
+import { ClosureDetailModal } from "@/components/cash-register/closure-detail-modal";
+import { getCashRegisterHistory } from "@/lib/api/cash-register";
+import { CASH_REGISTER_PAYMENT_LABELS as PAYMENT_LABELS } from "@/lib/cash-register-detail";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,7 +37,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  useCashRegisterClosureDetail,
   useCashRegisterOverview,
   useCashRegisterSummaryByRange,
   useCloseCashRegister,
@@ -51,23 +48,8 @@ import {
 } from "@/lib/hooks/use-cash-register";
 import { useSaleDetail } from "@/lib/hooks/use-sales";
 import { ApiError } from "@/lib/api/client";
-import {
-  buildCashRegisterClosureReceiptHtml,
-  cashRegisterTicketCode,
-  cashRegisterTicketPayments,
-  cashRegisterPaymentNote,
-  isHistoricalCashTicket,
-  downloadCashRegisterClosureReceiptPdf,
-} from "@/lib/printing/cash-register-closure-receipt";
 import { createSaleReceiptPreview, downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { formatCurrency } from "@/lib/utils";
-
-const PAYMENT_LABELS = {
-  cash: "Efectivo",
-  transfer: "Transferencia",
-  credit_card: "Tarjeta de crédito",
-  debit_card: "Débito",
-} as const;
 
 function toDateInputValue(date: Date) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -100,10 +82,6 @@ function formatApiError(error: unknown, fallback: string) {
   return fallback;
 }
 
-function sumPaymentTotals(totals: Record<string, number> | null | undefined) {
-  return Object.values(totals ?? {}).reduce((sum, value) => sum + Number(value ?? 0), 0);
-}
-
 export default function CashRegisterPage() {
   const { data, isLoading, isError, error: overviewError } = useCashRegisterOverview();
   const closeCash = useCloseCashRegister();
@@ -134,17 +112,8 @@ export default function CashRegisterPage() {
   const [receiptPreview, setReceiptPreview] = useState<{ url: string; fileName: string } | null>(null);
   const previewCleanupRef = useRef<(() => void) | null>(null);
   const receiptIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const closureIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const saleDetail = useSaleDetail(selectedSaleId);
-  const isHistoricalShift = selectedClosureId?.startsWith("turno-") ?? false;
-  const closureDetail = useCashRegisterClosureDetail(isHistoricalShift ? null : selectedClosureId);
-  const historicalShift = useQuery({
-    queryKey: ["cash-register", "historical-shift", selectedClosureId],
-    queryFn: ({ signal }) => getHistoricalShift(selectedClosureId ?? "", signal),
-    enabled: isHistoricalShift,
-  });
-
   const today = toDateInputValue(new Date());
   const from = appliedRange?.from ?? today;
   const to = appliedRange?.to ?? today;
@@ -158,20 +127,14 @@ export default function CashRegisterPage() {
   const totalPages = Math.max(1, Math.ceil(totalShifts / 15));
   if (history.data && historyPage > totalPages) setHistoryPage(totalPages);
 
-  const rangeSummary = useCashRegisterSummaryByRange(from, to);
+  const currentCycle = !isFiltered && data?.currentSession ? data.currentSessionSummary : null;
+  const rangeSummary = useCashRegisterSummaryByRange(from, to, !isLoading && !currentCycle);
+  const summary = currentCycle ?? rangeSummary.data;
+  const period = currentCycle
+    ? `Caja abierta desde ${formatDateTime(currentCycle.openedAt)}`
+    : isFiltered ? `${from.split("-").reverse().join("/")} a ${to.split("-").reverse().join("/")}` : "Hoy";
   const archive = rangeSummary.data?.historicalCash;
   const salesWithoutSession = rangeSummary.data?.salesWithoutSession;
-  const soldTotal = (rangeSummary.data?.salesTotal ?? 0) + (archive?.salesTotal ?? 0);
-  const openingTotal = (rangeSummary.data?.openingTotal ?? 0) + (archive?.openingTotal ?? 0);
-  const expenseTotal = rangeSummary.data?.expenseTotal ?? 0;
-  const cashTotal = rangeSummary.data?.cashNet ?? 0;
-  const hasHistoricalActivity = Boolean(archive && (archive.openingTotal || archive.closedCount || archive.salesCount || archive.payments.length));
-
-  const shift = isHistoricalShift ? historicalShift.data : closureDetail.data;
-  const shiftQuery = isHistoricalShift ? historicalShift : closureDetail;
-  const shiftPayments = shift ? cashRegisterTicketPayments(shift) : [];
-  const shiftPaymentNote = shift ? cashRegisterPaymentNote(shift) : null;
-  const shiftPreview = useMemo(() => shift ? buildCashRegisterClosureReceiptHtml(shift) : null, [shift]);
 
   useEffect(
     () => () => {
@@ -231,7 +194,7 @@ export default function CashRegisterPage() {
     }
 
     try {
-      await closeCash.mutateAsync({
+      const closure = await closeCash.mutateAsync({
         sessionId: data.currentSession.id,
         payload: {},
       });
@@ -239,6 +202,7 @@ export default function CashRegisterPage() {
       setHistoryPage(1);
       setRangeFrom(toDateInputValue(new Date()));
       setRangeTo(toDateInputValue(new Date()));
+      setSelectedClosureId(closure.id);
       toast.success("Caja cerrada");
     } catch (error) {
       toast.error(formatApiError(error, "No se pudo cerrar la caja"));
@@ -382,17 +346,10 @@ export default function CashRegisterPage() {
     }
   };
 
-  const salePreviewSrc = saleDetail.data?.fiscalInvoice?.pdfUrl || receiptPreview?.url || null;
+  const salePreviewSrc = receiptPreview?.url ?? null;
 
   return (
     <AppShell
-      excelExport={{
-        fileName: "caja",
-        disabled: history.isPending || history.isError,
-        url:
-          "/exports/cash-register?" +
-          new URLSearchParams({ from: historyFrom, to, summaryFrom: from, includeCurrent: String(!isFiltered) }),
-      }}
       title="Gestión de caja"
       subtitle="Ingresos, egresos y cierres con lectura financiera inmediata"
       headerVariant="cash"
@@ -406,20 +363,16 @@ export default function CashRegisterPage() {
       {isLoading ? (
         <div className="space-y-4">
           <Skeleton className="h-24" />
-          <div className="grid gap-4 md:grid-cols-3">
-            <Skeleton className="h-28" />
-            <Skeleton className="h-28" />
-            <Skeleton className="h-28" />
-          </div>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Skeleton className="h-80" />
-            <Skeleton className="h-80" />
+          <Skeleton className="h-24" />
+          <div className="grid gap-3 md:grid-cols-2">
+            <Skeleton className="h-60" />
+            <Skeleton className="h-60" />
           </div>
           <Skeleton className="h-96" />
         </div>
       ) : null}
 
-      {!isLoading && !rangeSummary.isLoading ? (
+      {!isLoading ? (
         <div className="space-y-5">
           <Card className="border-[#d6ebe3] bg-[linear-gradient(145deg,#ffffff,#f2faf6)]">
             <CardContent className="p-4 sm:p-5">
@@ -490,68 +443,21 @@ export default function CashRegisterPage() {
           </Card>
 
           <>
-              <div className={`grid gap-4 sm:grid-cols-2 ${isFiltered ? "" : "xl:grid-cols-5"}`}>
-                <Card className="border-[#d6ebe3] bg-[linear-gradient(145deg,#ffffff,#eff9f5)] xl:col-span-1">
-                  <CardContent className="p-6">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Total neto vendido</p>
-                      <p className="mt-2 text-2xl font-bold text-[#176b52]">{formatCurrency(soldTotal)}</p>
-                      </div>
-                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#dff7ee] text-[#176b52]"><CircleDollarSign className="h-5 w-5" /></span>
-                    </div>
+              {summary ? (
+                <CashRegisterSummary summary={summary} period={period} />
+              ) : rangeSummary.isError ? (
+                <Card>
+                  <CardContent role="alert" className="flex flex-wrap items-center gap-3 p-4">
+                    <p className="text-sm text-[var(--danger)]">No se pudo cargar el resumen de caja.</p>
+                    <Button variant="outline" size="sm" onClick={() => void rangeSummary.refetch()}>Reintentar</Button>
                   </CardContent>
                 </Card>
-
-                {!isFiltered && (
-                  <Card className="border-[var(--whole-wheat)] bg-[linear-gradient(145deg,#ffffff,var(--eucalyptus-soft))]">
-                    <CardContent className="p-6">
-                      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Aperturas de caja</p>
-                      <p className="mt-2 text-2xl font-bold text-[var(--success)]">+{formatCurrency(openingTotal)}</p>
-                    </CardContent>
-                  </Card>
-                )}
-                {!isFiltered && !hasHistoricalActivity ? (
-                  <>
-                    <Card className="border-[#f4dfd3] bg-[linear-gradient(145deg,#ffffff,#fff5f0)]">
-                      <CardContent className="p-6">
-                        <div>
-                          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Egresos</p>
-                          <p className="mt-2 text-2xl font-bold text-[#b85d30]">-{formatCurrency(expenseTotal)}</p>
-                        </div>
-                      </CardContent>
-                    </Card>
-
-                    <Card className="border-[var(--whole-wheat)] bg-[linear-gradient(145deg,#ffffff,var(--peach-soft))]">
-                      <CardContent className="p-6">
-                        <div>
-                          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Caja total</p>
-                          <p className="mt-2 text-2xl font-bold text-[var(--primary-strong)]">{formatCurrency(cashTotal)}</p>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  </>
-                ) : null}
-
-                {!isFiltered && (rangeSummary.data?.closedCashCount ?? 0) > 0 && (
-                  <Card className="border-[var(--whole-wheat)] bg-white">
-                    <CardContent className="p-6">
-                      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Importe registrado al cierre</p>
-                      <p className="mt-2 text-2xl font-bold">{formatCurrency(rangeSummary.data?.closedCashTotal ?? 0)}</p>
-                      <p className="text-sm text-[var(--muted)]">{rangeSummary.data?.closedCashCount} cierres</p>
-                    </CardContent>
-                  </Card>
-                )}
-
-                <Card className="border-[var(--whole-wheat)] bg-[linear-gradient(145deg,#ffffff,var(--eucalyptus-soft))]">
-                  <CardContent className="p-6">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Cantidad de ventas</p>
-                      <p className="mt-2 text-2xl font-bold text-[var(--success)]">{(rangeSummary.data?.salesCount ?? 0) + (archive?.salesCount ?? 0)}</p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
+              ) : (
+                <div role="status" aria-label="Cargando resumen de caja" className="space-y-3">
+                  <Skeleton className="h-24" />
+                  <div className="grid gap-3 md:grid-cols-2"><Skeleton className="h-60" /><Skeleton className="h-60" /></div>
+                </div>
+              )}
 
               {isFiltered && (archive?.orders?.count || salesWithoutSession?.count) ? (
                 <Card className="border-[var(--whole-wheat)] bg-white">
@@ -588,49 +494,6 @@ export default function CashRegisterPage() {
                 </Card>
               ) : null}
 
-              <div>
-                <div className="grid gap-4 lg:grid-cols-2">
-                <Card className="border-[#d6ebe3] bg-white/95">
-                  <CardHeader className="pb-1">
-                    <div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#dff7ee] text-[#176b52]"><HandCoins className="h-5 w-5" /></span><CardTitle className="text-lg">Ingresos por medio de pago</CardTitle></div>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    {Object.entries(PAYMENT_LABELS).map(([method, label]) => (
-                      <div key={method} className="flex items-center justify-between">
-                        <span className="text-sm text-[var(--muted)]">{label}</span>
-                        <span className="text-base font-semibold text-[var(--foreground)]">
-                          {formatCurrency((rangeSummary.data?.paymentTotals?.[method as keyof typeof PAYMENT_LABELS] ?? 0) +
-                            (method === "cash" ? archive?.payments.find(row => row.code === "EFE")?.amount ?? 0 : 0))}
-                        </span>
-                      </div>
-                    ))}
-                    {archive?.payments.filter(row => row.code !== "EFE").map(row => (
-                      <div key={row.code} className="flex items-center justify-between">
-                        <span className="text-sm text-[var(--muted)]">{row.label}</span>
-                        <span className="font-semibold">{formatCurrency(row.amount)}</span>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-
-                <Card className="border-[#f4dfd3] bg-white/95">
-                  <CardHeader className="pb-1">
-                    <CardTitle className="text-lg">{hasHistoricalActivity ? "Egresos registrados en Milan" : "Egresos por medio de pago"}</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    {Object.entries(PAYMENT_LABELS).map(([method, label]) => (
-                      <div key={method} className="flex items-center justify-between">
-                        <span className="text-sm text-[var(--muted)]">{label}</span>
-                        <span className="text-base font-semibold text-[var(--foreground)]">
-                          {formatCurrency(rangeSummary.data?.supplierPaymentTotals?.[method as keyof typeof PAYMENT_LABELS] ?? 0)}
-                        </span>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-                </div>
-              </div>
-
               <Card className="rounded-3xl border-[var(--border)] bg-white/95">
                 <CardHeader className="pb-3">
                   <div className="flex items-center justify-between gap-3">
@@ -649,7 +512,7 @@ export default function CashRegisterPage() {
                             <TableHead>Fecha</TableHead>
                             <TableHead>Proveedor</TableHead>
                             <TableHead>Medio</TableHead>
-                            <TableHead>Nota</TableHead>
+                            <TableHead>Motivo</TableHead>
                             <TableHead>Monto</TableHead>
                             <TableHead className="text-right">Acciones</TableHead>
                           </TableRow>
@@ -808,13 +671,6 @@ export default function CashRegisterPage() {
         </div>
       ) : null}
 
-      {!isLoading && rangeSummary.isLoading ? (
-        <div className="space-y-4" aria-label="Cargando resumen de caja">
-          <div className="grid gap-4 md:grid-cols-3"><Skeleton className="h-28" /><Skeleton className="h-28" /><Skeleton className="h-28" /></div>
-          <Skeleton className="h-96" />
-        </div>
-      ) : null}
-
       {isExpenseModalOpen ? (
         <Modal label="Registrar o editar egreso" onClose={closeExpenseModal}>
           <ModalPanel className="max-w-xl p-4 sm:p-5">
@@ -840,7 +696,8 @@ export default function CashRegisterPage() {
                 <option value="debit_card">Tarjeta débito</option>
               </Select>
               <Input
-                placeholder="Nota (opcional)"
+                placeholder="Motivo del egreso (opcional)"
+                aria-label="Motivo del egreso (opcional)"
                 value={supplierNote}
                 onChange={(e) => setSupplierNote(e.target.value)}
               />
@@ -930,95 +787,7 @@ export default function CashRegisterPage() {
       ) : null}
 
       {selectedClosureId && (
-        <Modal label={shift?.closedAt ? "Detalle de cierre" : "Detalle de turno"} onClose={closeClosureDetail}>
-          <ModalPanel className="flex max-w-6xl flex-col overflow-hidden">
-            <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b p-4 sm:px-6">
-              <div>
-                <h2 className="font-semibold">{shift?.closedAt ? "Detalle de cierre" : "Detalle de turno"}</h2>
-                {shift && <p className="text-sm text-[var(--muted)]">Sesión #{cashRegisterTicketCode(shift)}</p>}
-              </div>
-              {shift ? <ExcelExport
-                options={{
-                  fileName: "detalle-caja",
-                  sheets: () => [
-                    excelFields("Caja", {
-                      ID: shift.id,
-                      Apertura: excelDate(shift.openedAt),
-                      Cierre: excelDate(shift.closedAt),
-                      "Efectivo inicial": shift.openingCash,
-                      "Efectivo contado": shift.actualCash,
-                    }),
-                    excelTable("Medios de pago", shiftPayments, [
-                      ["Medio", (p) => p.label],
-                      ["Importe", (p) => p.amount],
-                    ]),
-                  ],
-                }}
-              /> : null}
-              <Button type="button" onClick={closeClosureDetail}>Cerrar</Button>
-            </header>
-            <div className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain p-4 sm:p-6 lg:grid-cols-2">
-              {shiftQuery.isPending && <p>Cargando turno…</p>}
-              {shiftQuery.isError && <p role="alert">No se pudo cargar el turno. <button onClick={() => void shiftQuery.refetch()}>Reintentar</button></p>}
-              {shift && (
-                <>
-                  <Card className="self-start">
-                    <CardHeader><CardTitle>Resumen</CardTitle></CardHeader>
-                    <CardContent>
-                      <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 text-sm [&>dd]:text-right">
-                        <dt>Abierta</dt><dd>{formatDateTime(shift.openedAt)}</dd>
-                        <dt>Cerrada</dt><dd>{shift.closedAt ? formatDateTime(shift.closedAt) : "Sin cierre registrado"}</dd>
-                        {isHistoricalCashTicket(shift) ? <><dt>Operador</dt><dd>{shift.operator || "Sin dato"}</dd></> : (
-                          <>
-                            <dt>Abierta por</dt><dd>{shift.openedBy?.name ?? "Sin dato"}</dd>
-                            <dt>Cerrada por</dt><dd>{shift.closedBy?.name ?? "Sin dato"}</dd>
-                            <dt>Total vendido</dt><dd>{formatCurrency(shift.salesTotal)}</dd>
-                            <dt>Egresos</dt><dd>{formatCurrency(sumPaymentTotals(shift.supplierPaymentTotals))}</dd>
-                          </>
-                        )}
-                        <dt>Apertura de caja</dt><dd>{formatCurrency(shift.openingCash)}</dd>
-                        {shift.closedAt && <><dt className="font-semibold">Importe registrado al cierre</dt>
-                          <dd className="font-semibold">{shift.actualCash == null ? "Sin dato" : formatCurrency(shift.actualCash)}</dd></>}
-                      </dl>
-                    </CardContent>
-                  </Card>
-
-                  <div className="min-w-0 space-y-4">
-                    <Card>
-                      <CardHeader><CardTitle>Totales por medio de pago</CardTitle></CardHeader>
-                      <CardContent className="space-y-3">
-                        {shiftPayments.map(payment => (
-                          <div key={payment.code} className="flex justify-between gap-3 text-sm">
-                            <span>{payment.label}</span><span>{formatCurrency(payment.amount)}</span>
-                          </div>
-                        ))}
-                        {!shiftPayments.length && <p className="text-sm">Sin cobros asociados al turno.</p>}
-                        {shiftPaymentNote && <p className="text-xs text-[var(--muted)]">{shiftPaymentNote}</p>}
-                      </CardContent>
-                    </Card>
-                    <Card>
-                      <CardHeader><CardTitle>Previsualización del ticket</CardTitle></CardHeader>
-                      <CardContent className="space-y-3">
-                        {shiftPreview && <iframe ref={closureIframeRef} title="Previsualización del ticket de caja" srcDoc={shiftPreview}
-                          className="h-80 w-full rounded-xl border border-[var(--border)]" />}
-                        <div className="flex flex-wrap gap-2">
-                          <Button type="button" onClick={() => {
-                            const preview = closureIframeRef.current?.contentWindow;
-                            if (preview) {
-                              preview.focus();
-                              preview.print();
-                            }
-                          }}>Imprimir ticket</Button>
-                          <Button type="button" variant="outline" onClick={() => downloadCashRegisterClosureReceiptPdf(shift)}>Descargar PDF</Button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  </div>
-                </>
-              )}
-            </div>
-          </ModalPanel>
-        </Modal>
+        <ClosureDetailModal key={selectedClosureId} id={selectedClosureId} onClose={closeClosureDetail} />
       )}
 
       {selectedSaleId ? (
@@ -1059,12 +828,6 @@ export default function CashRegisterPage() {
                 >
                   Descargar
                 </Button>
-                {saleDetail.data ? <ExcelExport
-                  options={{
-                    fileName: "detalle-venta",
-                    sheets: () => saleDetailSheets(saleDetail.data!),
-                  }}
-                /> : null}
                 <Button type="button" onClick={closeSaleDetail}>Cerrar</Button>
               </div>
             </div>

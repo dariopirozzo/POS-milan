@@ -3,6 +3,8 @@ import { Business } from '../models/Business';
 import { DeveloperMessage, type DeveloperMessageSeverity } from '../models/DeveloperMessage';
 import { NotificationDismissal } from '../models/NotificationDismissal';
 import { Product } from '../models/Product';
+import { Purchase } from '../models/Purchase';
+import { PaymentOrder } from '../models/PaymentOrder';
 import { Sale } from '../models/Sale';
 import { SystemNotification, type SystemNotificationSeverity } from '../models/SystemNotification';
 import { AppError } from '../utils/appError';
@@ -43,6 +45,18 @@ type LowStockNotificationInternal = {
   stock: number;
   minimumStock: number;
   shortage: number;
+  sourceUpdatedAt: Date;
+};
+
+type OverduePurchaseNotificationInternal = {
+  id: string;
+  type: 'overdue_purchase_payment_order';
+  severity: 'warning';
+  title: string;
+  body: string;
+  createdAt: Date;
+  purchaseId: string;
+  source: 'local' | 'dsi';
   sourceUpdatedAt: Date;
 };
 
@@ -88,6 +102,7 @@ type SystemEventNotificationInternal = {
 type NotificationsInternal = {
   billingFailures: BillingFailureNotificationInternal[];
   lowStock: LowStockNotificationInternal[];
+  overduePurchaseOrders: OverduePurchaseNotificationInternal[];
   settingsChanges: SettingsChangeNotificationInternal[];
   developerMessages: DeveloperMessageNotificationInternal[];
   systemEvents: SystemEventNotificationInternal[];
@@ -112,7 +127,8 @@ export class NotificationsService {
     const now = new Date();
     const businessObjectId = toObjectId(businessId);
 
-    const [business, pendingSales, lowStockProducts, developerMessages, systemNotifications] = await Promise.all([
+    const overdueBefore = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const [business, pendingSales, lowStockProducts, developerMessages, systemNotifications, oldPurchases, oldDsiPurchases] = await Promise.all([
       Business.findById(businessId),
       Sale.find({
         businessId: businessObjectId,
@@ -143,6 +159,14 @@ export class NotificationsService {
         .sort({ createdAt: -1 })
         .limit(safeLimit)
         .select('_id title body severity category actionLabel actionPath createdAt updatedAt'),
+      Purchase.find({ businessId: businessObjectId, createdAt: { $lte: overdueBefore } })
+        .sort({ createdAt: -1 }).limit(safeLimit * 10).select('_id supplier invoiceNumber purchaseNumber createdAt'),
+      Purchase.db.db!.collection('dsi_compras').find({
+        businessId: businessObjectId,
+        Tipo: 'F',
+        Fecha: { $lte: overdueBefore.toISOString() },
+        $or: [{ FechaBaja: { $exists: false } }, { FechaBaja: null }, { FechaBaja: '' }],
+      }).sort({ Fecha: -1 }).limit(safeLimit * 10).project({ IdMovimiento: 1, Numero: 1, comprobante: 1, Fecha: 1 }).toArray(),
     ]);
 
     if (!business) {
@@ -191,6 +215,36 @@ export class NotificationsService {
       sourceUpdatedAt: product.updatedAt,
     }));
 
+    const purchaseCandidates = [
+      ...oldPurchases.map((purchase) => ({
+        id: String(purchase._id), source: 'local' as const, createdAt: new Date(purchase.createdAt),
+        supplier: purchase.supplier, document: purchase.invoiceNumber || (purchase.purchaseNumber ? String(purchase.purchaseNumber).padStart(4, '0') : ''),
+      })),
+      ...oldDsiPurchases.map((purchase) => ({
+        id: String(purchase.IdMovimiento), source: 'dsi' as const, createdAt: new Date(purchase.Fecha),
+        supplier: 'proveedor', document: String(purchase.comprobante ?? purchase.Numero ?? ''),
+      })),
+    ];
+    const existingOrders = purchaseCandidates.length ? await PaymentOrder.find({
+      businessId: businessObjectId,
+      $or: purchaseCandidates.map(({ id, source }) => ({ purchaseId: id, source })),
+      dsiCancelled: { $ne: true },
+    }).select('purchaseId source').lean() : [];
+    const purchaseOrders = new Set(existingOrders.map((order) => `${order.source}:${order.purchaseId}`));
+    const overduePurchaseOrders = purchaseCandidates
+      .filter((purchase) => !purchaseOrders.has(`${purchase.source}:${purchase.id}`))
+      .map((purchase) => ({
+        id: buildId('purchase-payment-order', `${purchase.source}:${purchase.id}`),
+        type: 'overdue_purchase_payment_order' as const,
+        severity: 'warning' as const,
+        title: 'Compra sin orden de pago',
+        body: `La compra ${purchase.document ? `#${purchase.document}` : ''} de ${purchase.supplier} lleva más de una semana sin orden de pago.`,
+        createdAt: purchase.createdAt,
+        purchaseId: purchase.id,
+        source: purchase.source,
+        sourceUpdatedAt: purchase.createdAt,
+      }));
+
     const developerNotes = developerMessages.map((message) => ({
       id: String(message._id),
       type: 'developer_message' as const,
@@ -223,6 +277,7 @@ export class NotificationsService {
     return {
       billingFailures,
       lowStock,
+      overduePurchaseOrders,
       settingsChanges,
       developerMessages: developerNotes,
       systemEvents,
@@ -235,6 +290,7 @@ export class NotificationsService {
     const allIds = [
       ...internal.billingFailures.map((item) => item.id),
       ...internal.lowStock.map((item) => item.id),
+      ...internal.overduePurchaseOrders.map((item) => item.id),
       ...internal.settingsChanges.map((item) => item.id),
       ...internal.developerMessages.map((item) => item.id),
       ...internal.systemEvents.map((item) => item.id),
@@ -260,6 +316,11 @@ export class NotificationsService {
       .slice(0, safeLimit)
       .map(({ sourceUpdatedAt: _sourceUpdatedAt, ...item }) => item);
 
+    const overduePurchaseOrders = internal.overduePurchaseOrders
+      .filter((item) => shouldIncludeNotification(item, dismissalMap))
+      .slice(0, safeLimit)
+      .map(({ sourceUpdatedAt: _sourceUpdatedAt, ...item }) => item);
+
     const settingsChanges = internal.settingsChanges
       .filter((item) => shouldIncludeNotification(item, dismissalMap))
       .slice(0, safeLimit)
@@ -281,11 +342,13 @@ export class NotificationsService {
         total:
           billingFailures.length +
           lowStock.length +
+          overduePurchaseOrders.length +
           settingsChanges.length +
           developerNotes.length +
           systemEvents.length,
         billingFailures: billingFailures.length,
         lowStockProducts: lowStock.length,
+        overduePurchaseOrders: overduePurchaseOrders.length,
         settingsChanges: settingsChanges.length,
         developerMessages: developerNotes.length,
         systemEvents: systemEvents.length,
@@ -293,6 +356,7 @@ export class NotificationsService {
       sections: {
         billingFailures,
         lowStock,
+        overduePurchaseOrders,
         settingsChanges,
         developerMessages: developerNotes,
         systemEvents,
@@ -320,6 +384,19 @@ export class NotificationsService {
         $expr: { $lte: ['$stock', '$minimumStock'] },
       }).select('updatedAt');
       sourceUpdatedAt = product?.updatedAt ?? null;
+    } else if (notificationId.startsWith('purchase-payment-order:')) {
+      const [, source, purchaseId] = notificationId.split(':');
+      const hasOrder = await PaymentOrder.exists({ businessId: toObjectId(businessId), source, purchaseId, dsiCancelled: { $ne: true } });
+      if (!hasOrder) {
+        if (source === 'local') {
+          const purchase = await Purchase.findOne({ _id: purchaseId, businessId: toObjectId(businessId), createdAt: { $lte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) } }).select('createdAt');
+          sourceUpdatedAt = purchase?.createdAt ?? null;
+        } else if (source === 'dsi') {
+          const purchase = await Purchase.db.db!.collection('dsi_compras').findOne({ businessId: toObjectId(businessId), Tipo: 'F', IdMovimiento: Number(purchaseId) }, { projection: { Fecha: 1 } });
+          const date = purchase?.Fecha ? new Date(purchase.Fecha) : null;
+          if (date && date <= new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)) sourceUpdatedAt = date;
+        }
+      }
     } else if (notificationId === buildId('settings-business', businessId)) {
       const business = await Business.findById(businessId).select('createdAt updatedAt');
       if (business && isMeaningfullyAfter(new Date(business.updatedAt), new Date(business.createdAt))) {

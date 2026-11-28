@@ -11,6 +11,7 @@ import {
   retrySaleBilling,
   type CreateSaleInput,
   type SaleDetail,
+  type SaleInvoiceSelection,
   type SaleSummary,
 } from "@/lib/api";
 
@@ -25,6 +26,7 @@ export function useCreateSale() {
       queryClient.invalidateQueries({ queryKey: ["cash-register"] });
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
 }
@@ -81,7 +83,8 @@ export function useIssueSaleFiscalTicket() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (saleId: string) => issueSaleFiscalTicket(saleId),
+    mutationFn: ({ saleId, selection }: { saleId: string; selection: SaleInvoiceSelection }) =>
+      issueSaleFiscalTicket(saleId, selection),
     onSuccess: (sale) => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["customers"] });

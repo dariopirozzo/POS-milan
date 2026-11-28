@@ -48,9 +48,9 @@ export const getCustomerSalesCommission = asyncHandler(async (req: Request, res:
         businessId: new Types.ObjectId(businessId),
         status: 'completed',
         $or: [
-          { salesPointCode: '012' },
           { salesOrigin: 'customers' },
-          { salesPointCode: { $exists: false }, customerId: { $type: 'objectId' } },
+          { salesOrigin: { $exists: false }, salesPointCode: '012' },
+          { salesOrigin: { $exists: false }, salesPointCode: { $exists: false }, customerId: { $type: 'objectId' } },
         ],
         createdAt: {
           $gte: new Date(`${fromDate}T00:00:00-03:00`),
@@ -79,9 +79,9 @@ export const getCustomerSalesCommission = asyncHandler(async (req: Request, res:
     businessId,
     status: 'completed',
     $or: [
-      { salesPointCode: '012' },
       { salesOrigin: 'customers' },
-      { salesPointCode: { $exists: false }, customerId: { $type: 'objectId' } },
+      { salesOrigin: { $exists: false }, salesPointCode: '012' },
+      { salesOrigin: { $exists: false }, salesPointCode: { $exists: false }, customerId: { $type: 'objectId' } },
     ],
     createdAt: {
       $gte: new Date(`${fromDate}T00:00:00-03:00`),

@@ -1,6 +1,4 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelFields, excelTable, excelDate } from "@/lib/excel";
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -78,13 +76,7 @@ export function DsiCustomerHistory({ customer, onClose }: { customer: Customer; 
 
   return (
     <div className="space-y-4">
-        <ExcelExport
-          options={{
-            fileName: "cliente-dsi",
-            disabled: query.isPending || query.isError,
-            sheets: exportSheets,
-          }}
-        />
+        
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-xl font-semibold">{customer.name}</h2>

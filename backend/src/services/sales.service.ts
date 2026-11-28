@@ -1,6 +1,7 @@
 import { ArcaAttempt } from '../models/ArcaAttempt';
 import mongoose from 'mongoose';
 import { afipBillingService } from './afip-billing.service';
+import type { ArcaSalesOrigin } from './arca-client';
 import { Business, type IBusiness } from '../models/Business';
 import { CashRegisterSession, type ICashRegisterSession } from '../models/CashRegisterSession';
 import { Customer, activeCustomerFilter, type ICustomer } from '../models/Customer';
@@ -10,9 +11,19 @@ import { SequenceCounter } from '../models/SequenceCounter';
 import { StockMovement } from '../models/StockMovement';
 import { User } from '../models/User';
 import { salesRepository } from '../repositories/sales.repository';
-import { type SaleTicketPayload } from '../utils/receipt';
+import { type SaleTicketCustomer, type SaleTicketPayload } from '../utils/receipt';
 import { AppError } from '../utils/appError';
 import {
+  CONSUMER_IDENTIFICATION_MINIMUM,
+  INVOICE_A_CONDITIONS,
+  normalizeFiscalRecipient,
+  storedInvoiceLetter,
+  type FiscalRecipientInput,
+  type InvoiceLetter,
+  type SaleInvoiceSelection,
+} from '../utils/fiscal-recipient';
+import {
+  getInitialBreakdown,
   mergePaymentTotals,
   normalizeBillingStatus,
   normalizeInvoiceType,
@@ -34,6 +45,8 @@ import {
 interface CreateSaleInput {
   clientReference?: string;
   invoiceType?: string;
+  invoiceLetter?: InvoiceLetter;
+  fiscalRecipient?: FiscalRecipientInput | null;
   paymentMethod?: string;
   paymentBreakdown?: Array<{
     method?: string;
@@ -66,9 +79,11 @@ type BillingAttemptInput = {
   businessId: string;
   business: IBusiness;
   saleId: string;
+  salesOrigin: ArcaSalesOrigin;
   createdAt: Date;
   total: number;
   baseTicketPayload: SaleTicketPayload;
+  replaceRecipient?: boolean;
 };
 
 type CreatedSaleRecord = {
@@ -132,6 +147,7 @@ function buildSaleTicketPayload(input: {
   ticketNumber: number;
   createdAt: Date;
   invoiceType: InvoiceType;
+  invoiceLetter?: InvoiceLetter;
   paymentMethod: PaymentMethod;
   paymentBreakdown: PaymentAllocation[];
   initialPayment?: number;
@@ -140,7 +156,7 @@ function buildSaleTicketPayload(input: {
   discountAmount: number;
   total: number;
   items: SaleItemPayload[];
-  customer?: ISaleCustomerSnapshot | null;
+  customer?: SaleTicketCustomer | null;
   cashRegisterSessionId?: string;
   billingStatus: BillingStatus;
   billingError?: string | null;
@@ -157,6 +173,7 @@ function buildSaleTicketPayload(input: {
     ticketNumber: input.ticketNumber,
     createdAt: input.createdAt.toISOString(),
     invoiceType: input.invoiceType,
+    invoiceLetter: input.invoiceLetter,
     paymentMethod: input.paymentMethod,
     paymentBreakdown: input.paymentBreakdown,
     initialPayment: input.initialPayment,
@@ -275,15 +292,6 @@ function getSaleItemUnits(items: CreateSaleInput['items']) {
   return items.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0);
 }
 
-function getInitialBreakdown(sale: Pick<ISale, 'paymentMethod' | 'paymentBreakdown' | 'total' | 'initialPayment'>) {
-  if (sale.initialPayment === 0) return [];
-  return normalizePaymentBreakdown({
-    paymentMethod: sale.paymentMethod,
-    paymentBreakdown: sale.paymentBreakdown,
-    total: sale.initialPayment ?? sale.total,
-  }).paymentBreakdown;
-}
-
 function mapSaleSummaryRow(input: {
   row: {
     _id: unknown;
@@ -376,6 +384,13 @@ export class SalesService {
       throw new AppError('Negocio no encontrado', 404);
     }
 
+    const requestedPaymentMethod = normalizeLegacyPaymentMethod(input.paymentMethod);
+    const initialPayment = input.initialPayment === undefined ? undefined : roundAmount(input.initialPayment);
+    const requiresFiscalInvoice = requestedPaymentMethod !== 'cash' && initialPayment !== 0;
+    const invoiceType = requiresFiscalInvoice ? 'fiscal_ticket' : 'consumer_final';
+    const enteredRecipient = requiresFiscalInvoice && input.invoiceLetter && input.fiscalRecipient
+      ? normalizeFiscalRecipient(input.invoiceLetter, input.fiscalRecipient)
+      : null;
     let customerSnapshot: ISaleCustomerSnapshot | null = null;
 
     if (input.customerId) {
@@ -384,7 +399,18 @@ export class SalesService {
         _id: input.customerId,
         businessId,
         ...activeCustomerFilter,
-      }, { $inc: { salesRevision: 1 } }, { timestamps: false });
+      }, {
+        $inc: { salesRevision: 1 },
+        ...(enteredRecipient && {
+          $set: {
+            documentType: enteredRecipient.documentType,
+            documentNumber: enteredRecipient.documentNumber,
+            conditionIvaReceptorId: enteredRecipient.conditionIvaReceptorId,
+            ...(enteredRecipient.name && { name: enteredRecipient.name }),
+            ...(enteredRecipient.address && { address: enteredRecipient.address }),
+          },
+        }),
+      }, { new: true, timestamps: Boolean(enteredRecipient) });
 
       if (session) {
         customerQuery.session(session);
@@ -399,9 +425,18 @@ export class SalesService {
       customerSnapshot = mapCustomerSnapshot(customer);
     }
 
-    const invoiceType = normalizeInvoiceType(input.invoiceType);
-    const requestedPaymentMethod = normalizeLegacyPaymentMethod(input.paymentMethod);
-    const shouldDeferOperationalImpact = Boolean(customerSnapshot) && invoiceType === 'fiscal_ticket';
+    const savedLetter = storedInvoiceLetter(customerSnapshot);
+    const savedCondition = customerSnapshot?.conditionIvaReceptorId ?? 5;
+    const suggestedLetter = INVOICE_A_CONDITIONS.includes(savedCondition) ? 'A' : 'B';
+    const invoiceLetter = requiresFiscalInvoice ? input.invoiceLetter ?? savedLetter ?? suggestedLetter : undefined;
+    const useSavedRecipient = invoiceLetter === 'A' || savedCondition !== 5;
+    if (requiresFiscalInvoice && input.fiscalRecipient === null && savedCondition !== 5) {
+      throw new AppError('La condición frente al IVA de este cliente requiere identificarlo.', 400);
+    }
+    let fiscalRecipient = invoiceLetter
+      ? enteredRecipient ?? normalizeFiscalRecipient(invoiceLetter, input.fiscalRecipient !== null && useSavedRecipient ? customerSnapshot : null)
+      : null;
+    const shouldDeferOperationalImpact = Boolean(customerSnapshot) && requiresFiscalInvoice;
     let subtotal = 0;
     const saleItemsPayload: SaleItemPayload[] = [];
 
@@ -479,7 +514,6 @@ export class SalesService {
       discountPercentage: input.discountPercentage,
     });
 
-    const initialPayment = input.initialPayment === undefined ? undefined : roundAmount(input.initialPayment);
     if (initialPayment !== undefined && (!customerSnapshot || requestedPaymentMethod === 'mixed' || initialPayment > financials.total)) {
       throw new AppError('La venta a cuenta necesita un cliente y un anticipo válido de un solo medio', 400);
     }
@@ -490,6 +524,15 @@ export class SalesService {
       paymentBreakdown: input.paymentBreakdown,
       total: initialPayment ?? financials.total,
     });
+    if (invoiceLetter === 'B' && financials.total >= CONSUMER_IDENTIFICATION_MINIMUM && !fiscalRecipient) {
+      if (input.fiscalRecipient !== null && savedLetter === 'B') {
+        fiscalRecipient = normalizeFiscalRecipient('B', customerSnapshot);
+      }
+      if (session && !fiscalRecipient) {
+        throw new AppError('Identificá al consumidor final para emitir la Factura B por ese importe', 400);
+      }
+    }
+    const ticketCustomer = requiresFiscalInvoice ? fiscalRecipient : customerSnapshot;
 
     let activeSession: ICashRegisterSession | null = null;
     const activeSessionQuery = CashRegisterSession.findOne({ businessId, status: 'open' });
@@ -504,9 +547,9 @@ export class SalesService {
     const saleCreatedAt = new Date();
     const ticketNumber = await getNextSaleTicketNumber(businessId, session);
     const ticketStatus = normalizeTicketStatus(input.printRequested ? 'ready' : 'not_requested');
-    const billingStatus: BillingStatus =
-      invoiceType === 'fiscal_ticket' ? 'pending' : 'not_applicable';
+    const billingStatus: BillingStatus = requiresFiscalInvoice ? 'pending' : 'not_applicable';
     const saleStatus: SaleStatus = shouldDeferOperationalImpact ? 'pending_billing' : 'completed';
+    const salesOrigin = customerSnapshot ? 'customers' : 'pos';
 
     const sale = await salesRepository.createSale(
       {
@@ -514,8 +557,7 @@ export class SalesService {
         createdByUserId: userId,
         customerId: customerSnapshot?.id,
         customerSnapshot,
-        salesOrigin: customerSnapshot ? 'customers' : 'pos',
-        salesPointCode: customerSnapshot ? '012' : undefined,
+        salesOrigin,
         status: saleStatus,
         ticketNumber,
         subtotal: financials.subtotal,
@@ -548,6 +590,7 @@ export class SalesService {
       ticketNumber,
       createdAt: saleCreatedAt,
       invoiceType,
+      invoiceLetter,
       paymentMethod: normalizedPayments.paymentMethod,
       paymentBreakdown: normalizedPayments.paymentBreakdown,
       initialPayment,
@@ -556,7 +599,7 @@ export class SalesService {
       discountAmount: financials.discountAmount,
       total: financials.total,
       items: saleItemsPayload,
-      customer: customerSnapshot,
+      customer: ticketCustomer,
       cashRegisterSessionId: activeSession ? String(activeSession._id) : undefined,
       billingStatus,
       billingError: null,
@@ -604,11 +647,12 @@ export class SalesService {
       saleId,
       requiresOperationalConfirmation: shouldDeferOperationalImpact,
       billingAttempt:
-        invoiceType === 'fiscal_ticket'
+        requiresFiscalInvoice
           ? {
               businessId,
               business,
               saleId,
+              salesOrigin,
               createdAt: saleCreatedAt,
               total: financials.total,
               baseTicketPayload: ticketPayload,
@@ -622,16 +666,21 @@ export class SalesService {
       const result = await afipBillingService.createFiscalInvoice({
         business: input.business,
         saleId: input.saleId,
+        salesOrigin: input.salesOrigin,
         createdAt: input.createdAt,
         total: input.total,
         baseTicketPayload: input.baseTicketPayload,
+        replaceRecipient: input.replaceRecipient,
         beforeSubmit: async () => {
           const sale = await Sale.updateOne({
             _id: input.saleId,
             businessId: input.businessId,
             status: { $ne: 'cancelled' },
             billingStatus: { $ne: 'billed' },
-          }, { $set: { fiscalEmissionStartedAt: new Date() } });
+          }, { $set: {
+            fiscalEmissionStartedAt: new Date(),
+            ticketPayload: input.baseTicketPayload,
+          } });
           if (!sale.matchedCount) throw new AppError('La venta ya no está disponible para facturar', 409);
         },
       });
@@ -640,6 +689,7 @@ export class SalesService {
         billingStatus: result.billingStatus,
         billingError: result.billingError,
         fiscalInvoice: result.fiscalInvoice,
+        salesPointCode: String(result.fiscalInvoice.pointOfSale).padStart(3, '0'),
         ticketPayload: result.ticketPayload,
         ticketStatus: 'ready',
       });
@@ -652,10 +702,6 @@ export class SalesService {
         billingStatus: 'pending',
         billingError,
         fiscalInvoice: null,
-        ticketPayload: createPendingTicketPayload({
-          ticketPayload: input.baseTicketPayload,
-          billingError,
-        }),
         ticketStatus: 'ready',
       });
 
@@ -676,10 +722,7 @@ export class SalesService {
     saleId: string,
     session?: mongoose.ClientSession | null,
   ) {
-    const [sale, items] = await Promise.all([
-      salesRepository.getSaleDocument(businessId, saleId, session),
-      salesRepository.getSaleItems(saleId, session),
-    ]);
+    const sale = await salesRepository.getSaleDocument(businessId, saleId, session);
 
     if (!sale) {
       throw new AppError('Venta no encontrada', 404);
@@ -692,6 +735,8 @@ export class SalesService {
     if (normalizeBillingStatus(sale.billingStatus ?? null, sale.invoiceType ?? null, Boolean(sale.fiscalInvoice)) !== 'billed') {
       return;
     }
+
+    const items = await salesRepository.getSaleItems(saleId, session);
 
     for (const item of items) {
       const product = await Product.findOneAndUpdate(
@@ -830,6 +875,9 @@ export class SalesService {
 
         if (shouldRetryWithoutTransaction(error)) {
           if (input.initialPayment !== undefined) throw new AppError('La venta a cuenta requiere MongoDB con transacciones', 503);
+          if (input.customerId && input.fiscalRecipient && normalizeLegacyPaymentMethod(input.paymentMethod) !== 'cash') {
+            throw new AppError('Guardar los datos fiscales con la venta requiere MongoDB con transacciones', 503);
+          }
           createdSale = await this.createSaleRecord(businessId, userId, input);
           lastError = null;
           break;
@@ -869,7 +917,7 @@ export class SalesService {
     };
   }
 
-  async retrySaleBilling(businessId: string, saleId: string) {
+  async retrySaleBilling(businessId: string, saleId: string, selection?: SaleInvoiceSelection) {
     const [business, sale, items] = await Promise.all([
       Business.findById(businessId),
       salesRepository.getSaleDocument(businessId, saleId),
@@ -882,6 +930,10 @@ export class SalesService {
 
     if (!sale) {
       throw new AppError('Venta no encontrada', 404);
+    }
+
+    if (normalizeSaleStatus(sale.status) === 'cancelled') {
+      throw new AppError('No se puede facturar una venta cancelada', 400);
     }
 
     if (normalizeInvoiceType(String(sale.invoiceType ?? 'consumer_final')) !== 'fiscal_ticket') {
@@ -905,6 +957,7 @@ export class SalesService {
     }
 
     const total = Number(sale.total ?? 0);
+    const correctedRecipient = selection ? this.validateInvoiceSelection(sale, selection) : undefined;
     const subtotal = Number(sale.subtotal ?? 0) || total + Number(sale.discountAmount ?? 0);
     const discountPercentage = Number(sale.discountPercentage ?? 0);
     const discountAmount = Number(sale.discountAmount ?? 0);
@@ -947,6 +1000,7 @@ export class SalesService {
       vatTreatment: item.vatTreatment,
     }));
     const billingCreatedAt = new Date();
+    const savedTicket = sale.ticketPayload as Partial<SaleTicketPayload> | undefined;
 
     const baseTicketPayload = buildSaleTicketPayload({
       saleId: String(sale._id),
@@ -958,6 +1012,7 @@ export class SalesService {
       ticketNumber,
       createdAt: sale.createdAt,
       invoiceType: 'fiscal_ticket',
+      invoiceLetter: selection?.invoiceLetter ?? savedTicket?.invoiceLetter,
       paymentMethod,
       paymentBreakdown,
       initialPayment: sale.initialPayment,
@@ -966,7 +1021,9 @@ export class SalesService {
       discountAmount,
       total,
       items: saleItemsPayload,
-      customer: mapCustomerSnapshot(sale.customerSnapshot ?? null),
+      customer: selection
+        ? correctedRecipient
+        : savedTicket?.invoiceLetter ? savedTicket.customer : mapCustomerSnapshot(sale.customerSnapshot ?? null),
       cashRegisterSessionId: sale.cashRegisterSessionId ? String(sale.cashRegisterSessionId) : undefined,
       billingStatus: 'pending',
       billingError: sale.billingError ?? null,
@@ -977,9 +1034,11 @@ export class SalesService {
       businessId,
       business,
       saleId: String(sale._id),
+      salesOrigin: sale.salesOrigin ?? (sale.customerId || sale.salesPointCode === '012' ? 'customers' : 'pos'),
       createdAt: billingCreatedAt,
       total,
       baseTicketPayload,
+      replaceRecipient: Boolean(selection),
     });
 
     if (saleStatus === 'pending_billing' && billingResult.billingStatus === 'billed') {
@@ -989,7 +1048,16 @@ export class SalesService {
     return this.getSaleDetail(businessId, saleId);
   }
 
-  async issueFiscalTicket(businessId: string, saleId: string) {
+  private validateInvoiceSelection(sale: ISale, selection: SaleInvoiceSelection) {
+    const recipient = normalizeFiscalRecipient(selection.invoiceLetter, selection.fiscalRecipient);
+    if (!recipient && (Number(sale.total) >= CONSUMER_IDENTIFICATION_MINIMUM ||
+        (sale.customerSnapshot?.conditionIvaReceptorId ?? 5) !== 5)) {
+      throw new AppError('Esta factura requiere identificar al receptor.', 400);
+    }
+    return recipient;
+  }
+
+  async issueFiscalTicket(businessId: string, saleId: string, selection?: SaleInvoiceSelection) {
     const sale = await salesRepository.getSaleDocument(businessId, saleId);
 
     if (!sale) {
@@ -1011,29 +1079,36 @@ export class SalesService {
       throw new AppError('La venta ya está facturada', 400);
     }
 
+    if (selection) this.validateInvoiceSelection(sale, selection);
+
     if (currentInvoiceType !== 'fiscal_ticket') {
-      const nextStatus = normalizeSaleStatus(sale.status) === 'pending_billing' ? 'pending_billing' : 'completed';
-
-      sale.invoiceType = 'fiscal_ticket';
-      sale.billingStatus = 'pending';
-      sale.billingError = undefined;
-      sale.fiscalInvoice = null;
-      sale.status = nextStatus;
-
-      if (sale.ticketPayload) {
-        sale.ticketPayload = {
-          ...sale.ticketPayload,
+      await Sale.updateOne({
+        _id: saleId,
+        businessId,
+        invoiceType: { $ne: 'fiscal_ticket' },
+        status: { $ne: 'cancelled' },
+      }, {
+        $set: {
           invoiceType: 'fiscal_ticket',
           billingStatus: 'pending',
           billingError: null,
           fiscalInvoice: null,
-        };
-      }
-
-      await sale.save();
+          ...(sale.ticketPayload && {
+            'ticketPayload.invoiceType': 'fiscal_ticket',
+            'ticketPayload.billingStatus': 'pending',
+            'ticketPayload.billingError': null,
+            'ticketPayload.fiscalInvoice': null,
+          }),
+        },
+      });
     }
 
-    return this.retrySaleBilling(businessId, saleId);
+    const defaultSelection: SaleInvoiceSelection | undefined = currentInvoiceType !== 'fiscal_ticket' &&
+      (sale.customerSnapshot?.conditionIvaReceptorId ?? 5) === 5 &&
+      Number(sale.total) < CONSUMER_IDENTIFICATION_MINIMUM
+      ? { invoiceLetter: 'B', fiscalRecipient: null }
+      : undefined;
+    return this.retrySaleBilling(businessId, saleId, selection ?? defaultSelection);
   }
 
   async listSales(businessId: string, limit = 100, ids?: mongoose.Types.ObjectId[]) {

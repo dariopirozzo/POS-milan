@@ -5,12 +5,13 @@ import mongoose, { Types } from 'mongoose';
 import { app } from '../src/app';
 import { Product } from '../src/models/Product';
 import { Purchase } from '../src/models/Purchase';
+import { PurchaseItem } from '../src/models/PurchaseItem';
 import { PaymentOrder } from '../src/models/PaymentOrder';
 import { StockMovement } from '../src/models/StockMovement';
 import { Supplier } from '../src/models/Supplier';
 import { generateToken } from '../src/utils/jwt';
 
-test('proveedores y compras están aislados y no cambian el stock', async (t) => {
+test('proveedores y compras están aislados y una compra actualiza el catálogo', async (t) => {
   const database = `milan-purchases-test-${randomUUID()}`;
   await mongoose.connect('mongodb://127.0.0.1:27028/?replicaSet=milanLocal', { dbName: database, serverSelectionTimeoutMS: 3000 });
   const server = app.listen(0, '127.0.0.1');
@@ -36,7 +37,7 @@ test('proveedores y compras están aislados y no cambian el stock', async (t) =>
   };
   const supplier = await Supplier.create({ businessId, name: 'Proveedor', inactive: false });
   const other = await Supplier.create({ businessId: otherBusiness, name: 'Otro' });
-  const product = await Product.create({ businessId, name: 'Detergente suelto', barcode: '02202', cost: 5, price: 10, stock: 7 });
+  const product = await Product.create({ businessId, name: 'Detergente suelto', barcode: '02202', cost: 5, price: 10, profitPercentage: 100, stock: 7 });
 
   const listed = await request('/suppliers');
   assert.equal(listed.status, 200);
@@ -47,7 +48,7 @@ test('proveedores y compras están aislados y no cambian el stock', async (t) =>
   assert.equal(String(updated?.businessId), String(businessId));
   assert.equal(updated?.dsiId, undefined);
 
-  const payload = { supplierId: supplier.id, invoiceNumber: '0001-00001234', notes: 'Entregar por depósito', items: [{ productId: product.id, quantity: 3, cost: 8, price: 14 }] };
+  const payload = { supplierId: supplier.id, invoiceNumber: '0001-00001234', notes: 'Entregar por depósito', items: [{ productId: product.id, quantity: 3, cost: 8, profitPercentage: 30 }] };
   const created = await request('/purchases', 'POST', payload);
   assert.equal(created.status, 201);
   assert.equal(created.body.purchase.total, 24);
@@ -58,10 +59,11 @@ test('proveedores y compras están aislados y no cambian el stock', async (t) =>
   assert.equal(created.body.itemDetails[0].barcode, '02202');
   assert.equal(created.body.itemDetails[0].name, 'Detergente suelto');
   const currentProduct = await Product.findById(product._id);
-  assert.equal(currentProduct?.stock, 7);
-  assert.equal(currentProduct?.cost, 5);
-  assert.equal(currentProduct?.price, 14);
-  assert.equal(await StockMovement.countDocuments(), 0);
+  assert.equal(currentProduct?.stock, 10);
+  assert.equal(currentProduct?.cost, 8);
+  assert.equal(currentProduct?.profitPercentage, 30);
+  assert.equal(currentProduct?.price, 10.4);
+  assert.equal(await StockMovement.countDocuments({ businessId, productId: product._id, type: 'IN', reason: 'PURCHASE', quantity: 3 }), 1);
   const purchases = await request('/purchases?source=local&page=1');
   assert.equal(purchases.status, 200);
   assert.equal(purchases.body.total, 1);
@@ -186,4 +188,49 @@ test('proveedores y compras están aislados y no cambian el stock', async (t) =>
   assert.equal(simultaneous[0].body.id, simultaneous[1].body.id);
   assert.equal(await PaymentOrder.countDocuments({ businessId, source: 'dsi', purchaseId: '13' }), 1);
   assert.equal((await request('/purchases/14/payment-order?source=dsi', 'POST', {})).status, 400);
+
+  const lateProduct = await Product.create({ businessId, name: 'Entrega demorada', cost: 4, price: 8, profitPercentage: 100, stock: 2 });
+  await Product.updateOne({ _id: product._id }, { $set: { cost: 12, price: 15, profitPercentage: 25 } });
+  const editPayload = {
+    ...payload,
+    version: localDetail.body.purchase.__v,
+    notes: 'Llegó el resto del pedido',
+    items: [
+      { productId: product.id, quantity: 5, cost: 8 },
+      { productId: lateProduct.id, quantity: 1, cost: 7, profitPercentage: 50 },
+    ],
+  };
+  const [firstEdit, secondEdit] = await Promise.all([
+    request(`/purchases/${purchaseId}`, 'PUT', editPayload),
+    request(`/purchases/${purchaseId}`, 'PUT', editPayload),
+  ]);
+  assert.deepEqual([firstEdit.status, secondEdit.status].sort(), [200, 409]);
+  const edited = await request(`/purchases/${purchaseId}?source=local`);
+  assert.equal(edited.body.purchase.createdAt, localDetail.body.purchase.createdAt);
+  assert.equal(edited.body.purchase.notes, editPayload.notes);
+  assert.equal(edited.body.purchase.total, 47);
+  assert.equal(edited.body.purchase.__v, editPayload.version + 1);
+  assert.deepEqual(edited.body.items.map((item: { quantity: number }) => item.quantity), [5, 1]);
+  assert.equal(edited.body.paymentOrders[0].amount, 24);
+  const existingProduct = await Product.findById(product._id);
+  assert.equal(existingProduct?.stock, 12);
+  assert.equal(existingProduct?.cost, 12);
+  assert.equal(existingProduct?.price, 15);
+  const receivedProduct = await Product.findById(lateProduct._id);
+  assert.equal(receivedProduct?.stock, 3);
+  assert.equal(receivedProduct?.price, 10.5);
+  assert.equal(await StockMovement.countDocuments({ businessId, productId: product._id, type: 'IN', reason: 'PURCHASE', quantity: 2 }), 1);
+
+  const correction = { ...editPayload, version: edited.body.purchase.__v, items: [{ productId: product.id, quantity: 4, cost: 8 }] };
+  await Product.updateOne({ _id: lateProduct._id }, { $set: { stock: 0 } });
+  assert.equal((await request(`/purchases/${purchaseId}`, 'PUT', correction)).status, 409);
+  assert.equal((await Product.findById(product._id))?.stock, 12);
+  assert.equal(await PurchaseItem.countDocuments({ purchaseId }), 2);
+  await lateProduct.deleteOne();
+  assert.equal((await request(`/purchases/${purchaseId}?source=local`)).body.items[1].productId._id, lateProduct.id);
+  assert.equal((await request(`/purchases/${purchaseId}`, 'PUT', correction)).status, 200);
+  assert.equal((await Product.findById(product._id))?.stock, 11);
+  assert.equal(await StockMovement.countDocuments({ businessId, productId: product._id, type: 'OUT', reason: 'PURCHASE', quantity: 1 }), 1);
+  assert.equal((await request(`/purchases/${foreignPurchase.id}`, 'PUT', correction)).status, 404);
+  assert.equal((await request('/purchases/10?source=dsi', 'PUT', correction)).status, 400);
 });

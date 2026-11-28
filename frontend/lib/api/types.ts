@@ -2,11 +2,14 @@ export type VatTreatment = 0 | 2.5 | 5 | 10.5 | 21 | 27 | "exempt" | "untaxed";
 
 export type Product = {
   id: string;
+  createdAt?: string;
+  updatedAt?: string;
   name: string;
   barcode?: string;
   alternateBarcodes?: string[];
   price: number;
   cost: number;
+  profitPercentage: number;
   stock: number;
   category?: string;
   supplier?: string;
@@ -100,6 +103,21 @@ export type TicketStatus = "not_requested" | "ready" | "printed";
 export type BillingStatus = "not_applicable" | "pending" | "billed";
 export type SaleStatus = "completed" | "pending_billing" | "cancelled";
 
+export type InvoiceLetter = "A" | "B";
+
+export type FiscalRecipientInput = {
+  name?: string;
+  address?: string;
+  documentType: number;
+  documentNumber: string;
+  conditionIvaReceptorId: number;
+};
+
+export type SaleInvoiceSelection = {
+  invoiceLetter: InvoiceLetter;
+  fiscalRecipient?: FiscalRecipientInput | null;
+};
+
 export type PaymentAllocation = {
   method: SinglePaymentMethod;
   amount: number;
@@ -108,6 +126,8 @@ export type PaymentAllocation = {
 export type CreateSaleInput = {
   clientReference?: string;
   invoiceType?: InvoiceType;
+  invoiceLetter?: InvoiceLetter;
+  fiscalRecipient?: FiscalRecipientInput | null;
   paymentMethod: PaymentMethod;
   initialPayment?: number;
   paymentBreakdown?: PaymentAllocation[];
@@ -236,6 +256,28 @@ export type CashRegisterClosure = CashRegisterSession & {
   closedBy: CashRegisterOperator | null;
 };
 
+export type CashRegisterClosureDetail = CashRegisterClosure & {
+  sales: Array<{
+    id: string;
+    ticketNumber: number | null;
+    customerName: string | null;
+    total: number;
+    discountAmount: number;
+    paymentBreakdown: PaymentAllocation[];
+    createdAt: string;
+    items: Array<Pick<SaleDetailItem, "id" | "name" | "quantity" | "price" | "total">>;
+  }>;
+  accountReceipts: Array<{
+    reference: string;
+    saleId: string;
+    ticketNumber: number | null;
+    customerName: string | null;
+    amount: number;
+    method: SinglePaymentMethod;
+    createdAt: string;
+  }>;
+};
+
 export type CashRegisterSessionSummary = {
   openedAt: string | null;
   salesCount: number;
@@ -352,6 +394,7 @@ export type ArcaDiagnosticResponse = {
   environment: "homologation" | "production";
   cuit: number;
   pointOfSale: number | null;
+  pointsOfSale?: { pos: number; customers: number };
   activePoints: number[];
   certificateExpiresAt: string;
   status: { appServer: string; dbServer: string; authServer: string };
@@ -445,6 +488,17 @@ export type LowStockNotification = {
   shortage: number;
 };
 
+export type OverduePurchaseOrderNotification = {
+  id: string;
+  type: "overdue_purchase_payment_order";
+  severity: "warning";
+  title: string;
+  body: string;
+  createdAt: string;
+  purchaseId: string;
+  source: "local" | "dsi";
+};
+
 export type SettingsChangeNotification = {
   id: string;
   type: "settings_change";
@@ -487,6 +541,7 @@ export type NotificationsResponse = {
     total: number;
     billingFailures: number;
     lowStockProducts: number;
+    overduePurchaseOrders: number;
     settingsChanges: number;
     developerMessages: number;
     systemEvents: number;
@@ -494,6 +549,7 @@ export type NotificationsResponse = {
   sections: {
     billingFailures: BillingFailureNotification[];
     lowStock: LowStockNotification[];
+    overduePurchaseOrders: OverduePurchaseOrderNotification[];
     settingsChanges: SettingsChangeNotification[];
     developerMessages: DeveloperMessageNotification[];
     systemEvents: SystemEventNotification[];

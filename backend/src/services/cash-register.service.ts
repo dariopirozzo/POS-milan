@@ -2,13 +2,16 @@ import { summarizeHistoricalCash } from './cash-history.service';
 import { salesHistoryRange } from './sales-history.service';
 import { Types } from 'mongoose';
 import { CashRegisterSession } from '../models/CashRegisterSession';
+import { Product } from '../models/Product';
 import { Sale } from '../models/Sale';
+import { SaleItem } from '../models/SaleItem';
 import { User } from '../models/User';
 import { notificationsService } from './notifications.service';
 import { AppError } from '../utils/appError';
 import {
   SINGLE_PAYMENT_METHODS,
   type SinglePaymentMethod,
+  getInitialBreakdown,
   mergePaymentTotals,
   emptyPaymentTotals,
   roundAmount,
@@ -171,6 +174,12 @@ export class CashRegisterService {
   async getSummaryByRange(businessId: string, from: string, to: string, entryLimit?: number) {
     const { start, end } = salesHistoryRange(from, to);
     const businessObjectId = new Types.ObjectId(businessId);
+    // Include sessions that started before the range but were still open during it.
+    const openingFilter = {
+      businessId: businessObjectId,
+      openedAt: { $lte: end },
+      $or: [{ closedAt: null }, { closedAt: { $gte: start } }],
+    };
 
     const [
       salesSummary,
@@ -179,6 +188,7 @@ export class CashRegisterService {
       recentSales,
       accountEntries,
       recentOpenings,
+      openingAmounts,
       recentSupplierPayments,
       closureSessions,
       historicalCash,
@@ -258,15 +268,14 @@ export class CashRegisterService {
         { $limit: entryLimit ?? 50 },
         { $project: { ticketNumber: 1, receipt: '$accountReceipts' } },
       ]),
-      CashRegisterSession.find({
-        businessId: businessObjectId,
-        openedAt: { $lte: end },
-        // Include sessions that started before the range but were still open during it.
-        $or: [{ closedAt: null }, { closedAt: { $gte: start } }],
-      })
+      CashRegisterSession.find(openingFilter)
         .sort({ openedAt: -1 })
         .limit(entryLimit ?? 20)
         .select('_id openedAt openingCash openedByUserId'),
+      CashRegisterSession.aggregate<{ amount: number }>([
+        { $match: openingFilter },
+        { $group: { _id: null, amount: { $sum: '$openingCash' } } },
+      ]),
       CashRegisterSession.aggregate([
         { $match: { businessId: businessObjectId } },
         { $unwind: { path: '$supplierPayments', preserveNullAndEmptyArrays: false } },
@@ -315,9 +324,7 @@ export class CashRegisterService {
       }
     }
 
-    const openingTotal = roundAmount(
-      recentOpenings.reduce((sum, session) => sum + Number(session.openingCash ?? 0), 0),
-    );
+    const openingTotal = roundAmount(openingAmounts[0]?.amount ?? 0);
     const salesTotal = roundAmount(Number(salesSummary[0]?.salesTotal ?? 0));
     const salesCount = Number(salesSummary[0]?.salesCount ?? 0);
     const expenseTotal = roundAmount(
@@ -665,15 +672,69 @@ export class CashRegisterService {
       throw new AppError('No se encontró la sesión de caja', 404);
     }
 
-    const [openedBy, closedBy] = await Promise.all([
+    const [openedBy, closedBy, sales, salesWithReceipts] = await Promise.all([
       mapOperator(session.openedByUserId),
       mapOperator(session.closedByUserId),
+      Sale.find({ businessId, cashRegisterSessionId: session._id, status: { $nin: ['cancelled', 'pending_billing'] } })
+        .select('ticketNumber customerSnapshot.name total discountAmount initialPayment paymentMethod paymentBreakdown createdAt')
+        .sort({ createdAt: -1, _id: -1 })
+        .lean(),
+      Sale.find({ businessId, 'accountReceipts.sessionId': session._id })
+        .select('ticketNumber customerSnapshot.name accountReceipts')
+        .lean(),
     ]);
+    const items = sales.length
+      ? await SaleItem.find({ saleId: { $in: sales.map(sale => sale._id) } })
+        .select('saleId productId productName quantity price')
+        .sort({ createdAt: 1, _id: 1 })
+        .lean()
+      : [];
+    const unnamedProducts = items.filter(item => !item.productName).map(item => item.productId);
+    const products = unnamedProducts.length
+      ? await Product.find({ businessId, _id: { $in: unnamedProducts } }).select('name').lean()
+      : [];
+    const productNames = new Map(products.map(product => [String(product._id), product.name]));
+    type ClosureItem = { id: string; name: string; quantity: number; price: number; total: number };
+    const itemsBySale = new Map<string, ClosureItem[]>();
+    for (const item of items) {
+      const saleId = String(item.saleId);
+      const saleItems = itemsBySale.get(saleId) ?? [];
+      saleItems.push({
+        id: String(item._id),
+        name: item.productName || productNames.get(String(item.productId)) || 'Producto eliminado',
+        quantity: item.quantity,
+        price: item.price,
+        total: roundAmount(item.quantity * item.price),
+      });
+      itemsBySale.set(saleId, saleItems);
+    }
 
     return {
       ...(mapSession(session)),
       openedBy,
       closedBy,
+      sales: sales.map(sale => ({
+        id: String(sale._id),
+        ticketNumber: sale.ticketNumber ?? null,
+        customerName: sale.customerSnapshot?.name ?? null,
+        total: roundAmount(sale.total),
+        discountAmount: roundAmount(sale.discountAmount ?? 0),
+        paymentBreakdown: getInitialBreakdown(sale),
+        createdAt: sale.createdAt,
+        items: itemsBySale.get(String(sale._id)) ?? [],
+      })),
+      accountReceipts: salesWithReceipts.flatMap(sale => (sale.accountReceipts ?? [])
+        .filter(receipt => String(receipt.sessionId) === String(session._id))
+        .map(receipt => ({
+          reference: receipt.reference,
+          saleId: String(sale._id),
+          ticketNumber: sale.ticketNumber ?? null,
+          customerName: sale.customerSnapshot?.name ?? null,
+          amount: roundAmount(receipt.amount),
+          method: receipt.method,
+          createdAt: receipt.createdAt,
+        })))
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
     };
   }
 

@@ -1,6 +1,4 @@
 "use client";
-import { ExcelExport } from "@/components/ui/excel-export";
-import { saleDetailSheets } from "@/lib/excel-sheets";
 
 
 import { useQuery } from "@tanstack/react-query";
@@ -17,6 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { HistoricalSaleDetail } from "@/components/historical-sale-detail";
+import { ExistingSaleInvoiceDialog } from "@/components/invoice-checkout-dialog";
 import { getSalesHistory, type SalesHistoryRow } from "@/lib/api/sales-history";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
@@ -35,10 +34,10 @@ import {
 } from "@/components/ui/table";
 import {
   useDeleteSale,
-  useIssueSaleFiscalTicket,
   useRetrySaleBilling,
   useSaleDetail,
 } from "@/lib/hooks/use-sales";
+import { isFiscalRecipientRejection } from "@/lib/invoice-checkout";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { getSalesInsightsByRange } from "@/lib/api/analytics";
 import { buildArcaQrUrl } from "@/lib/printing/arca-qr";
@@ -124,7 +123,7 @@ function saleBadge(sale: SalesHistoryRow) {
 export default function SalesPage() {
   const { data: settings } = useSettings();
   const retryBilling = useRetrySaleBilling();
-  const issueFiscalTicket = useIssueSaleFiscalTicket();
+  const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const deleteSale = useDeleteSale();
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
   const [fromDate, setFromDate] = useState(() => toDateInputValue(new Date()));
@@ -157,7 +156,7 @@ export default function SalesPage() {
   if (history.data && currentPage > totalPages) setCurrentPage(totalPages);
 
   useEffect(() => {
-    if (!saleDetail.data || saleDetail.data.fiscalInvoice?.pdfUrl) {
+    if (!saleDetail.data) {
       return;
     }
 
@@ -180,7 +179,11 @@ export default function SalesPage() {
     };
   }, [saleDetail.data]);
 
-  const handleRetryBilling = async (saleId: string) => {
+  const handleRetryBilling = async (saleId: string, billingError?: string | null) => {
+    if (isFiscalRecipientRejection(billingError)) {
+      setInvoiceSaleId(saleId);
+      return;
+    }
     try {
       const sale = await retryBilling.mutateAsync(saleId);
 
@@ -214,23 +217,6 @@ export default function SalesPage() {
     }
   };
 
-  const handleIssueFiscalTicket = async (saleId: string) => {
-    try {
-      const sale = await issueFiscalTicket.mutateAsync(saleId);
-
-      if (sale.billingStatus === "billed") {
-        toast.success("La venta se facturó y pasó a ticket fiscal.");
-        return;
-      }
-
-      toast.warning(sale.billingError ?? "La venta cambió a fiscal, pero la autorización quedó pendiente.");
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "No se pudo facturar la venta como ticket fiscal.";
-      toast.error(message);
-    }
-  };
-
   const handleApplyFilter = () => {
     if (!fromDate || !toDate) {
       toast.error("Completá ambas fechas.");
@@ -256,24 +242,17 @@ export default function SalesPage() {
     setSalePreviewHtml(null);
   };
 
-  const salePreviewUrl = saleDetail.data?.fiscalInvoice?.pdfUrl || null;
-  const arcaInvoiceUrl = saleDetail.data
+  const arcaInvoiceUrl = saleDetail.data?.fiscalInvoice?.pdfUrl || (saleDetail.data
     ? buildArcaQrUrl({
         businessCuil: settings?.business.arcaCuil ?? null,
         createdAt: saleDetail.data.createdAt,
         fiscalInvoice: saleDetail.data.fiscalInvoice,
       })
-    : null;
+    : null);
 
   return (
     <AppShell
-      excelExport={{
-        fileName: "ventas",
-        disabled: isLoading || isError,
-        url:
-          "/exports/sales?" +
-          new URLSearchParams({ from: salesCountFrom, to: salesCountTo }),
-      }}
+      
       title="Historial de ventas"
       subtitle="Operaciones, comprobantes y facturación en un solo lugar"
       headerVariant="sales"
@@ -427,27 +406,24 @@ export default function SalesPage() {
                                 disabled={retryBilling.isPending && retryBilling.variables === sale.id}
                                 onClick={(event) => {
                                   event.stopPropagation();
-                                  void handleRetryBilling(sale.id);
+                                  void handleRetryBilling(sale.id, sale.billingError);
                                 }}
                               >
                                 {retryBilling.isPending && retryBilling.variables === sale.id
                                   ? "Reintentando..."
-                                  : "Reintentar"}
+                                  : isFiscalRecipientRejection(sale.billingError) ? "Corregir datos fiscales" : "Reintentar"}
                               </Button>
                             ) : null}
                             {!sale.historical && sale.billingStatus === "not_applicable" ? (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                disabled={issueFiscalTicket.isPending && issueFiscalTicket.variables === sale.id}
                                 onClick={(event) => {
                                   event.stopPropagation();
-                                  void handleIssueFiscalTicket(sale.id);
+                                  setInvoiceSaleId(sale.id);
                                 }}
                               >
-                                {issueFiscalTicket.isPending && issueFiscalTicket.variables === sale.id
-                                  ? "Facturando..."
-                                  : "Facturar"}
+                                Facturar
                               </Button>
                             ) : null}
                           </div>
@@ -510,10 +486,12 @@ export default function SalesPage() {
                     </div>
                     <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
                       {!sale.historical && sale.billingStatus === "pending" ? (
-                        <Button size="sm" variant="outline" disabled={retryBilling.isPending && retryBilling.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleRetryBilling(sale.id); }}>Reintentar</Button>
+                        <Button size="sm" variant="outline" disabled={retryBilling.isPending && retryBilling.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleRetryBilling(sale.id, sale.billingError); }}>
+                          {isFiscalRecipientRejection(sale.billingError) ? "Corregir datos fiscales" : "Reintentar"}
+                        </Button>
                       ) : null}
                       {!sale.historical && sale.billingStatus === "not_applicable" ? (
-                        <Button size="sm" variant="outline" disabled={issueFiscalTicket.isPending && issueFiscalTicket.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleIssueFiscalTicket(sale.id); }}>Facturar</Button>
+                        <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); setInvoiceSaleId(sale.id); }}>Facturar</Button>
                       ) : null}
                       <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); setSelectedSaleId(sale.id); }}><Eye className="h-4 w-4" />Ver detalle</Button>
                       {!sale.historical && <Button size="icon" variant="ghost" className="h-10 w-10 hover:bg-[#fff1f0]" onClick={(event) => { event.stopPropagation(); setSaleToDeleteId(sale.id); }} aria-label="Eliminar venta"><Trash2 className="h-4 w-4 text-[var(--danger)]" /></Button>}
@@ -593,12 +571,6 @@ export default function SalesPage() {
       {selectedSaleId && !isHistorical ? (
         <Modal label="Detalle de venta" onClose={closeSaleDetail}>
           <ModalPanel className="max-w-4xl p-3 sm:p-6">
-            {saleDetail.data ? <ExcelExport
-              options={{
-                fileName: "detalle-venta",
-                sheets: () => saleDetailSheets(saleDetail.data!),
-              }}
-            /> : null}
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
@@ -753,30 +725,21 @@ export default function SalesPage() {
                                 retryBilling.isPending && retryBilling.variables === saleDetail.data.id
                               }
                               onClick={() => {
-                                void handleRetryBilling(saleDetail.data.id);
+                                void handleRetryBilling(saleDetail.data.id, saleDetail.data.billingError);
                               }}
                             >
                               {retryBilling.isPending && retryBilling.variables === saleDetail.data.id
                                 ? "Reintentando..."
-                                : "Reintentar"}
+                                : isFiscalRecipientRejection(saleDetail.data.billingError) ? "Corregir datos fiscales" : "Reintentar"}
                             </Button>
                           ) : null}
                           {saleDetail.data.billingStatus === "not_applicable" ? (
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={
-                                issueFiscalTicket.isPending &&
-                                issueFiscalTicket.variables === saleDetail.data.id
-                              }
-                              onClick={() => {
-                                void handleIssueFiscalTicket(saleDetail.data.id);
-                              }}
+                              onClick={() => setInvoiceSaleId(saleDetail.data.id)}
                             >
-                              {issueFiscalTicket.isPending &&
-                              issueFiscalTicket.variables === saleDetail.data.id
-                                ? "Facturando..."
-                                : "Facturar"}
+                              Facturar
                             </Button>
                           ) : null}
                         </div>
@@ -837,14 +800,7 @@ export default function SalesPage() {
                     </CardHeader>
                     <CardContent className="space-y-3">
                       <div className="h-72 overflow-hidden rounded-[20px] border border-[var(--border)] bg-white">
-                        {salePreviewUrl ? (
-                          <iframe
-                            ref={salePreviewIframeRef}
-                            title="Vista previa ticket"
-                            src={salePreviewUrl}
-                            className="h-full w-full border-0"
-                          />
-                        ) : salePreviewHtml ? (
+                        {salePreviewHtml ? (
                           <iframe
                             ref={salePreviewIframeRef}
                             title="Vista previa ticket"
@@ -878,7 +834,7 @@ export default function SalesPage() {
                         <Button
                           className="w-full"
                           onClick={async () => {
-                            if (salePreviewUrl || salePreviewHtml) {
+                            if (salePreviewHtml && salePreviewIframeRef.current?.contentWindow) {
                               try {
                                 salePreviewIframeRef.current?.contentWindow?.focus();
                                 salePreviewIframeRef.current?.contentWindow?.print();
@@ -922,6 +878,7 @@ export default function SalesPage() {
           </ModalPanel>
         </Modal>
       ) : null}
+      {invoiceSaleId && <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)} />}
     </AppShell>
   );
 }

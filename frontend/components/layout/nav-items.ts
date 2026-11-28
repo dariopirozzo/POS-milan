@@ -17,7 +17,7 @@ export const NAV_ITEMS = [
   { label: "Punto de venta", href: "/pos", icon: ShoppingCart },
   { label: "Productos", href: "/products", icon: Package },
   { label: "Categorías", href: "/products/categories", icon: Tags },
-  { label: "Clientes", href: "/customers", icon: Users },
+  { label: "Clientes Saphirus", href: "/customers", icon: Users },
   { label: "Proveedores", href: "/suppliers", icon: Truck },
   { label: "Pedidos", href: "/purchase-orders", icon: ClipboardList },
   { label: "Compras", href: "/purchases", icon: ShoppingBasket },

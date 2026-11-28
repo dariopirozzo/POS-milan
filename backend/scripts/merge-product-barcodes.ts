@@ -29,7 +29,6 @@ async function main() {
         ].map(code => code.replace(/\s+/g, '')).filter(Boolean))];
         const barcode = keep.barcode?.replace(/\s+/g, '') || codes[0];
         const alternateBarcodes = codes.filter(code => code !== barcode);
-        if (alternateBarcodes.length > 20) throw new Error('La fusión supera los 20 EAN alternativos');
         const conflict = await Product.findOne({
           businessId: keep.businessId,
           _id: { $nin: [keep._id, duplicate._id] },

@@ -40,7 +40,8 @@ export const retrySaleBilling = asyncHandler(async (req: Request, res: Response)
 
 export const issueFiscalTicket = asyncHandler(async (req: Request, res: Response) => {
   const { businessId } = assertUserBusiness(req);
-  const result = await salesService.issueFiscalTicket(businessId, req.params.id);
+  const selection = req.body?.invoiceLetter ? req.body : undefined;
+  const result = await salesService.issueFiscalTicket(businessId, req.params.id, selection);
   res.status(200).json(result);
 });
 

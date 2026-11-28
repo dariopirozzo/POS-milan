@@ -1,7 +1,5 @@
 "use client";
 
-import { ExcelExport } from "@/components/ui/excel-export";
-import { excelDate, excelTable } from "@/lib/excel";
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,13 +16,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ExistingSaleInvoiceDialog } from "@/components/invoice-checkout-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import { apiRequest } from "@/lib/api/client";
-import { getSaleDetail, issueSaleFiscalTicket } from "@/lib/api/sales";
+import { getSaleDetail } from "@/lib/api/sales";
 import type { Customer, SinglePaymentMethod } from "@/lib/api/types";
 import { prepareDeliveryNotePrintWindow, printDeliveryNote } from "@/lib/printing/delivery-note";
 import { downloadSaleReceiptPdf, openSaleReceiptPdfPreview, prepareSaleReceiptPrintWindow } from "@/lib/printing/sale-receipt";
@@ -83,9 +82,7 @@ export function CustomerAccount({
   onNewSale: () => void;
 }) {
   const client = useQueryClient();
-  const fiscalReady = Boolean(customer.documentNumber.trim() && customer.address.trim())
-    && (customer.conditionIvaReceptorId !== 1
-      || (customer.documentType === 80 && customer.documentNumber.replace(/\D/g, "").length === 11));
+  const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "outstanding" | "paid">("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -119,27 +116,6 @@ export function CustomerAccount({
       setSelected(undefined);
       setAmount("");
       toast.success("Cobro registrado");
-    },
-    onError: error => toast.error(error.message),
-  });
-  const invoice = useMutation({
-    mutationFn: issueSaleFiscalTicket,
-    onSuccess: async sale => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: key }),
-        client.invalidateQueries({ queryKey: ["sales"] }),
-        client.invalidateQueries({ queryKey: ["customers"] }),
-      ]);
-      if (sale.billingStatus === "billed") {
-        try {
-          await downloadSaleReceiptPdf(sale);
-        } catch {
-          toast.warning("Factura autorizada. Podés descargarla desde Historial de ventas.");
-        }
-        toast.success(`Venta #${sale.ticketNumber ?? sale.id.slice(-6)} facturada`);
-      } else {
-        toast.warning(sale.billingError ?? "La factura quedó pendiente de ARCA");
-      }
     },
     onError: error => toast.error(error.message),
   });
@@ -194,6 +170,7 @@ export function CustomerAccount({
   };
 
   return (
+    <>
     <Modal label="Cuenta del cliente" onClose={onClose}>
       <ModalPanel className="max-w-6xl overflow-y-auto">
         <header className="border-b bg-[linear-gradient(135deg,var(--coffee-soft),white_58%,var(--eucalyptus-soft))] px-4 py-5 sm:px-6">
@@ -249,28 +226,7 @@ export function CustomerAccount({
 
           <div className="flex flex-col gap-3 border-b sm:flex-row sm:items-center sm:justify-between">
             <h3 className="border-b-2 border-[var(--primary)] px-3 py-3 text-sm font-semibold">Estado de cuenta Milan</h3>
-            <ExcelExport
-              options={{
-                fileName: `cuenta-${customer.name.toLowerCase().replace(/\s+/g, "-")}`,
-                disabled: query.isPending || query.isError,
-                sheets: () => [
-                  excelTable("Cuenta Milan", dateFilteredSales, [
-                    ["Venta", sale => sale.displayNumber],
-                    ["Fecha", sale => excelDate(sale.createdAt)],
-                    ["Total", sale => sale.total],
-                    ["Comprobante", sale => sale.documentLabel ?? documentLabel(sale.voucherType, sale.voucherNumber)],
-                    ["Cobrado", sale => sale.paid],
-                    ["Saldo", sale => sale.balance],
-                  ]),
-                  excelTable("Cobros", dateFilteredSales.flatMap(sale => sale.receipts.map(receipt => ({ ...receipt, sale: sale.ticketNumber ?? sale.id }))), [
-                    ["Venta", receipt => String(receipt.sale)],
-                    ["Fecha", receipt => excelDate(receipt.createdAt)],
-                    ["Medio", receipt => methods[receipt.method]],
-                    ["Importe", receipt => receipt.amount],
-                  ]),
-                ],
-              }}
-            />
+            
           </div>
 
           <section className="space-y-3">
@@ -438,8 +394,8 @@ export function CustomerAccount({
                               </Button>
                             )}
                             {sale.source === "milan" && sale.billingStatus !== "billed" && (
-                              <Button size="sm" variant="outline" onClick={() => invoice.mutate(sale.id)} disabled={!fiscalReady || invoice.isPending || receipt.isPending}>
-                                {sale.invoiceType === "fiscal_ticket" ? "Reintentar factura" : "Facturar venta"}
+                              <Button size="sm" variant="outline" onClick={() => setInvoiceSaleId(sale.id)} disabled={receipt.isPending}>
+                                {sale.invoiceType === "fiscal_ticket" ? "Revisar factura pendiente" : "Facturar venta"}
                               </Button>
                             )}
                             {sale.balance > 0 && (
@@ -448,9 +404,6 @@ export function CustomerAccount({
                               </Button>
                             )}
                           </div>
-                          {sale.invoiceType !== "fiscal_ticket" && !fiscalReady && (
-                            <p className="mt-3 text-sm text-[var(--muted)]">Completá documento y domicilio fiscal del cliente para facturar esta venta.</p>
-                          )}
 
                           {selected === sale.id && (
                             <form className="mt-4 grid gap-3 rounded-xl border border-[var(--eucalyptus)] bg-white p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end" onSubmit={event => {
@@ -484,5 +437,10 @@ export function CustomerAccount({
         </div>
       </ModalPanel>
     </Modal>
+      {invoiceSaleId && (
+        <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
+          onIssued={async (sale) => { await downloadSaleReceiptPdf(sale); }} />
+      )}
+    </>
   );
 }

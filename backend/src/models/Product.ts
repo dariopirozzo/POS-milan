@@ -13,6 +13,7 @@ export interface IProduct extends Document {
   supplierId?: Types.ObjectId | null;
   cost: number;
   price: number;
+  profitPercentage: number;
   stock: number;
   minimumStock: number;
   vatTreatment?: VatTreatment | null;
@@ -31,6 +32,7 @@ const productSchema = new Schema<IProduct>(
     supplierId: { type: Schema.Types.ObjectId, ref: 'Supplier', default: undefined },
     cost: { type: Number, required: true, min: 0 },
     price: { type: Number, required: true, min: 0 },
+    profitPercentage: { type: Number, required: true, min: -100, validate: Number.isInteger },
     stock: { type: Number, required: true, min: 0, default: 0 },
     vatTreatment: { type: Schema.Types.Mixed, default: 21 },
     minimumStock: { type: Number, required: true, min: 0, default: 0 },

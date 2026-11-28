@@ -154,6 +154,7 @@ export class SalesRepository {
       billingStatus: 'not_applicable' | 'pending' | 'billed';
       billingError?: string | null;
       fiscalInvoice?: Record<string, unknown> | null;
+      salesPointCode?: string;
       ticketPayload?: Record<string, unknown>;
       ticketStatus?: 'not_requested' | 'ready' | 'printed';
       status?: 'completed' | 'pending_billing' | 'cancelled';
@@ -170,6 +171,7 @@ export class SalesRepository {
           billingStatus: data.billingStatus,
           billingError: data.billingError ?? null,
           fiscalInvoice: data.fiscalInvoice ?? null,
+          ...(data.salesPointCode ? { salesPointCode: data.salesPointCode } : {}),
           ...(data.ticketPayload ? { ticketPayload: data.ticketPayload } : {}),
           ...(data.ticketStatus ? { ticketStatus: data.ticketStatus } : {}),
           ...(data.status ? { status: data.status } : {}),

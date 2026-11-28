@@ -55,12 +55,15 @@ temporales de WSAA se cifran en la base del backend con `CONFIG_ENCRYPTION_KEY`
    y recibí el certificado emitido. La clave privada queda en el backend.
    [Certificados y autorización en ARCA](https://www.arca.gob.ar/ws/documentacion/wsaa.asp)
 3. Configurá `ARCA_ENVIRONMENT`, `ARCA_CUIT`, `ARCA_ISSUER_NAME`, `ARCA_ISSUER_VAT`
-   (`ri` o `monotributo`), el punto web services en `ARCA_POS_NUMBER` y los PEM.
+   (`ri` o `monotributo`) y los PEM. Los puntos de Web Services son
+   `ARCA_POS_NUMBER=7` para Caja y `ARCA_CUSTOMERS_POS_NUMBER=12` para Clientes
+   en ambos ambientes. Cada punto lleva su propia numeración por tipo de comprobante.
    En local podés usar `ARCA_CERT_PATH` y `ARCA_KEY_PATH`. En Railway configurá
    `ARCA_CERT` y `ARCA_KEY` como secretos por ambiente. El script de deploy omite
    las variables fiscales al sincronizar el archivo local.
 4. En **Ajustes → Datos fiscales e integración ARCA**, verificá la conexión y el
-   punto. Un administrador puede emitir un comprobante de $100 en homologación.
+   ambos puntos. Un administrador puede emitir un comprobante de $100 por Caja
+   en homologación.
    Para una venta fiscal en producción, primero confirmá el CUIT en Ajustes, la
    modalidad de factura A habilitada (por ejemplo, `ARCA_INVOICE_A_TYPE=1` para A
    ordinaria), los datos del ticket y el corte con el sistema anterior. Después

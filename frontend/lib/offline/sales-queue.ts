@@ -50,10 +50,6 @@ function roundAmount(value: number) {
   return Number(value.toFixed(2));
 }
 
-function normalizeInvoiceType(value: CreateSaleInput["invoiceType"]) {
-  return value === "fiscal_ticket" ? "fiscal_ticket" : "consumer_final";
-}
-
 function discountParts(subtotal: number, discountPercentage?: number) {
   const percent = Number(discountPercentage ?? 0);
   const safePercent = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
@@ -125,6 +121,7 @@ export function queueOfflineSale(input: {
   );
   const discount = discountParts(subtotal, input.payload.discountPercentage);
   const total = roundAmount(Math.max(subtotal - discount.amount, 0));
+  const requiresFiscalInvoice = input.payload.paymentMethod !== "cash";
 
   const sale: SaleDetail = {
     id,
@@ -135,7 +132,7 @@ export function queueOfflineSale(input: {
     discountAmount: discount.amount,
     total,
     createdAt,
-    invoiceType: normalizeInvoiceType(input.payload.invoiceType),
+    invoiceType: requiresFiscalInvoice ? "fiscal_ticket" : "consumer_final",
     paymentMethod: input.payload.paymentMethod,
     paymentBreakdown:
       input.payload.paymentBreakdown && input.payload.paymentBreakdown.length > 0
@@ -143,11 +140,10 @@ export function queueOfflineSale(input: {
         : [{ method: input.payload.paymentMethod === "mixed" ? "cash" : input.payload.paymentMethod, amount: total }],
     itemCount: input.payload.items.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0),
     ticketStatus: input.payload.printRequested ? "ready" : "not_requested",
-    billingStatus: input.payload.invoiceType === "fiscal_ticket" ? "pending" : "not_applicable",
-    billingError:
-      input.payload.invoiceType === "fiscal_ticket"
-        ? "Venta guardada localmente. Pendiente de facturación cuando sincronices."
-        : null,
+    billingStatus: requiresFiscalInvoice ? "pending" : "not_applicable",
+    billingError: requiresFiscalInvoice
+      ? "Venta guardada localmente. Pendiente de facturación cuando sincronices."
+      : null,
     fiscalInvoice: null,
     soldBy: null,
     customer: null,
@@ -174,10 +170,7 @@ export function queueOfflineSale(input: {
     id,
     createdAt,
     reason: input.reason,
-    payload: {
-      ...input.payload,
-      invoiceType: sale.invoiceType,
-    },
+    payload: input.payload,
     receiptSale: sale,
     syncAttempts: 0,
     lastError: null,

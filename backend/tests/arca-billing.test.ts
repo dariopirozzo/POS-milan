@@ -9,7 +9,11 @@ import mongoose, { Types } from 'mongoose';
 import { ElectronicBillingService, GenericService, Voucher } from '@arcasdk/core';
 import { ArcaAttempt, type ArcaVoucher } from '../src/models/ArcaAttempt';
 import { Business } from '../src/models/Business';
+import { CashRegisterSession } from '../src/models/CashRegisterSession';
+import { Customer } from '../src/models/Customer';
+import { Product } from '../src/models/Product';
 import { afipBillingService } from '../src/services/afip-billing.service';
+import { salesService } from '../src/services/sales.service';
 import { buildArcaQrUrl } from '../src/utils/arca-qr';
 import type { SaleTicketPayload } from '../src/utils/receipt';
 
@@ -31,7 +35,8 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
     ARCA_CERT_PATH: certificate,
     ARCA_KEY_PATH: key,
     ARCA_CUIT: '20111111112',
-    ARCA_POS_NUMBER: '1',
+    ARCA_POS_NUMBER: '7',
+    ARCA_CUSTOMERS_POS_NUMBER: '12',
     ARCA_ISSUER_VAT: 'ri',
     ARCA_ISSUER_NAME: 'Emisor simulado',
     ARCA_ALLOW_PRODUCTION_EMISSION: 'false',
@@ -47,22 +52,26 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
   const input = () => ({
     business,
     saleId: String(new Types.ObjectId()),
+    salesOrigin: 'pos' as const,
     createdAt: new Date('2026-11-22T01:45:00Z'),
     total: 121,
     baseTicketPayload: { customer: null } as SaleTicketPayload,
   });
 
   const cae = '74339745891201';
-  let lastNumber = 0;
+  const lastNumbers = new Map<string, number>();
   let submitted: ArcaVoucher | undefined;
   let failAfterArca = false;
   let failBeforeArca = false;
   let reject = false;
+  let rejectRecipient = false;
   let found: ArcaVoucher | undefined;
   let releaseSubmission: (() => void) | undefined;
   let onSubmission: (() => void) | undefined;
 
-  t.mock.method(ElectronicBillingService.prototype, 'getLastVoucher', async () => ({ cbteNro: lastNumber }));
+  t.mock.method(ElectronicBillingService.prototype, 'getLastVoucher', async (point: number, type: number) => ({
+    cbteNro: lastNumbers.get(`${point}:${type}`) ?? 0,
+  }));
   const emission = t.mock.method(ElectronicBillingService.prototype, 'createVoucher', async (request: ArcaVoucher) => {
     Voucher.create(request);
     submitted = request;
@@ -71,14 +80,17 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
       onSubmission();
       await blocked;
     }
-    if (reject) {
+    if (reject || rejectRecipient) {
+      const observation = rejectRecipient
+        ? { Code: 10015, Msg: 'El documento no se encuentra registrado en los padrones' }
+        : { Code: 1001, Msg: 'Rechazo simulado' };
       return { cae: '', caeFchVto: '', response: {
         FeCabResp: { Resultado: 'R' },
-        FeDetResp: { FECAEDetResponse: [{ Resultado: 'R', Observaciones: { Obs: [{ Code: 1001, Msg: 'Rechazo simulado' }] } }] },
+        FeDetResp: { FECAEDetResponse: [{ Resultado: 'R', Observaciones: { Obs: [observation] } }] },
       } };
     }
     if (failBeforeArca) throw new Error('Connection lost before receipt');
-    lastNumber = request.CbteDesde;
+    lastNumbers.set(`${request.PtoVta}:${request.CbteTipo}`, request.CbteDesde);
     found = request;
     if (failAfterArca) throw new Error('Connection lost after approval');
     return { cae, caeFchVto: '20261201', response: {
@@ -190,5 +202,219 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
     } finally {
       process.env.ARCA_ENVIRONMENT = 'homologation';
     }
+  });
+
+  await t.test('el POS emite según el medio de pago y conserva los reintentos sin duplicar ventas', async () => {
+    await business.save();
+    const product = await Product.create({
+      businessId: business._id, name: 'Producto de prueba', cost: 80, price: 121,
+      profitPercentage: 51, stock: 10, minimumStock: 0, vatTreatment: 21,
+    });
+    const businessId = String(business._id);
+    const userId = String(new Types.ObjectId());
+    const items = [{ productId: String(product._id), quantity: 1, price: 121 }];
+    const initialEmissions = emission.mock.callCount();
+
+    const { sale: cash } = await salesService.createSale(businessId, userId, {
+      items, paymentMethod: 'cash', invoiceType: 'fiscal_ticket',
+    });
+    assert.equal(cash.invoiceType, 'consumer_final');
+    assert.equal(cash.billingStatus, 'not_applicable');
+    assert.equal(cash.fiscalInvoice, null);
+    assert.equal(emission.mock.callCount(), initialEmissions);
+
+    for (const paymentMethod of ['transfer', 'credit_card', 'debit_card', 'mixed']) {
+      const { sale } = await salesService.createSale(businessId, userId, {
+        items,
+        paymentMethod,
+        invoiceType: 'consumer_final',
+        paymentBreakdown: paymentMethod === 'mixed'
+          ? [{ method: 'cash', amount: 21 }, { method: 'transfer', amount: 100 }]
+          : undefined,
+      });
+      assert.equal(sale.invoiceType, 'fiscal_ticket', paymentMethod);
+      assert.equal(sale.billingStatus, 'billed', sale.billingError ?? paymentMethod);
+      assert.equal(sale.fiscalInvoice?.total, 121, paymentMethod);
+    }
+    assert.equal(emission.mock.callCount(), initialEmissions + 4);
+
+    const customer = await Customer.create({ businessId, name: 'Cliente de prueba' });
+    const { sale: customerSale } = await salesService.createSale(businessId, userId, {
+      items, customerId: String(customer._id), paymentMethod: 'cash', invoiceType: 'fiscal_ticket',
+    });
+    assert.equal(customerSale.billingStatus, 'not_applicable');
+    assert.equal(emission.mock.callCount(), initialEmissions + 4);
+
+    const input = { items, paymentMethod: 'transfer', clientReference: randomUUID() };
+    reject = true;
+    try {
+      const { sale } = await salesService.createSale(businessId, userId, input);
+      assert.equal(sale.status, 'completed');
+      assert.equal(sale.billingStatus, 'pending');
+      assert.match(sale.billingError ?? '', /1001 Rechazo simulado/);
+      const { sale: duplicate } = await salesService.createSale(businessId, userId, input);
+      assert.equal(duplicate.id, sale.id);
+      assert.equal(emission.mock.callCount(), initialEmissions + 5);
+      reject = false;
+      const retried = await salesService.retrySaleBilling(businessId, sale.id);
+      assert.equal(retried.billingStatus, 'billed');
+      assert.equal(emission.mock.callCount(), initialEmissions + 6);
+      assert.equal((await Product.findById(product._id))?.stock, 3);
+    } finally {
+      reject = false;
+    }
+  });
+
+  await t.test('permite corregir el receptor de la misma venta después de un rechazo del padrón', async () => {
+    const businessId = String(business._id);
+    const userId = String(new Types.ObjectId());
+    const product = await Product.create({
+      businessId, name: 'Producto para corregir receptor', cost: 80, price: 121,
+      profitPercentage: 51, stock: 10, minimumStock: 0, vatTreatment: 21,
+    });
+    const items = [{ productId: String(product._id), quantity: 1 }];
+    const customer = await Customer.create({
+      businessId, name: 'Consumidor final', documentType: 80, documentNumber: '30123456781', conditionIvaReceptorId: 5,
+    });
+    rejectRecipient = true;
+    const { sale } = await salesService.createSale(businessId, userId, {
+      items, customerId: String(customer._id), paymentMethod: 'transfer',
+      invoiceLetter: 'B',
+      fiscalRecipient: { documentType: 80, documentNumber: '30123456781', conditionIvaReceptorId: 5 },
+    }).finally(() => { rejectRecipient = false; });
+    assert.match(sale.billingError ?? '', /10015.*padrón de homologación/);
+    assert.equal(sale.status, 'pending_billing');
+    assert.equal(submitted?.DocTipo, 80);
+    assert.equal((await Product.findById(product._id))?.stock, 10);
+
+    const resolved = await salesService.issueFiscalTicket(businessId, sale.id, { invoiceLetter: 'B', fiscalRecipient: null });
+    assert.equal(resolved.id, sale.id);
+    assert.equal(resolved.status, 'completed', resolved.billingError ?? undefined);
+    assert.equal(resolved.fiscalInvoice?.documentType, 99);
+    assert.equal(resolved.fiscalInvoice?.documentNumber, 0);
+    assert.equal(resolved.fiscalInvoice?.pointOfSale, 12);
+    assert.equal((await Customer.findById(customer._id))?.documentNumber, '30123456781');
+    assert.equal((await Product.findById(product._id))?.stock, 9);
+    await assert.rejects(salesService.issueFiscalTicket(businessId, sale.id, { invoiceLetter: 'B' }), /ya está facturada/);
+
+    const { sale: internalTicket } = await salesService.createSale(businessId, userId, {
+      items, customerId: String(customer._id), paymentMethod: 'cash',
+    });
+    const issued = await salesService.issueFiscalTicket(businessId, internalTicket.id);
+    assert.equal(issued.fiscalInvoice?.documentType, 99);
+    assert.equal(issued.fiscalInvoice?.documentNumber, 0);
+  });
+
+  await t.test('Factura A en POS y Clientes, guardado de datos y reintento con el receptor original', async () => {
+    const businessId = String(business._id);
+    const userId = String(new Types.ObjectId());
+    const product = await Product.create({
+      businessId, name: 'Producto para facturación', cost: 80, price: 121,
+      profitPercentage: 51, stock: 10, minimumStock: 0, vatTreatment: 21,
+    });
+    const items = [{ productId: String(product._id), quantity: 1, price: 121 }];
+    const customer = await Customer.create({ businessId, name: 'Cliente con ficha incompleta' });
+    const customerId = String(customer._id);
+    const customerCount = await Customer.countDocuments({ businessId });
+    const fiscalRecipient = {
+      name: 'Receptor de prueba S.A.',
+      address: 'Domicilio fiscal 123',
+      documentType: 80,
+      documentNumber: '30-12345678-1',
+      conditionIvaReceptorId: 6,
+    };
+
+    await assert.rejects(salesService.createSale(businessId, userId, {
+      items, paymentMethod: 'transfer', invoiceLetter: 'A',
+      fiscalRecipient: { ...fiscalRecipient, documentNumber: '30-12345678-2' },
+    }), /CUIT válido/);
+    await assert.rejects(salesService.createSale(businessId, userId, {
+      items: [{ ...items[0], price: 10_000_000 }], paymentMethod: 'transfer', invoiceLetter: 'B',
+    }), /Identificá al consumidor final/);
+    assert.equal((await Product.findById(product._id))?.stock, 10);
+
+    const { sale: pos } = await salesService.createSale(businessId, userId, {
+      items, paymentMethod: 'transfer', invoiceLetter: 'A', fiscalRecipient,
+    });
+    assert.equal(pos.billingStatus, 'billed', pos.billingError ?? undefined);
+    assert.equal(pos.fiscalInvoice?.voucherType, 1);
+    assert.equal(pos.fiscalInvoice?.pointOfSale, 7);
+    assert.equal(pos.fiscalInvoice?.documentNumber, 30123456781);
+    assert.equal(pos.customer, null);
+    assert.equal(await Customer.countDocuments({ businessId }), customerCount);
+    const posTicket = pos.ticketPayload as Partial<SaleTicketPayload>;
+    assert.equal(posTicket.customer?.address, fiscalRecipient.address);
+    assert.equal(posTicket.recipientIvaLabel, 'Responsable Monotributo');
+    assert.match(posTicket.recipientLegend ?? '', /27\.618/);
+
+    reject = true;
+    try {
+      const { sale } = await salesService.createSale(businessId, userId, {
+        items, customerId, paymentMethod: 'debit_card', invoiceLetter: 'A', fiscalRecipient,
+      });
+      assert.equal(sale.status, 'pending_billing');
+      assert.equal(sale.billingStatus, 'pending');
+      assert.equal(submitted?.PtoVta, 12);
+      assert.equal((await Product.findById(product._id))?.stock, 9);
+      const saved = await Customer.findById(customerId);
+      assert.equal(saved?.name, fiscalRecipient.name);
+      assert.equal(saved?.address, fiscalRecipient.address);
+      assert.equal(saved?.documentNumber, '30123456781');
+      assert.equal(saved?.conditionIvaReceptorId, 6);
+      await Customer.updateOne({ _id: customerId }, { $set: { address: 'Domicilio fiscal nuevo' } });
+
+      reject = false;
+      const retried = await salesService.retrySaleBilling(businessId, sale.id);
+      assert.equal(retried.status, 'completed', retried.billingError ?? undefined);
+      assert.equal(retried.fiscalInvoice?.voucherType, 1);
+      assert.equal(retried.fiscalInvoice?.pointOfSale, 12);
+      assert.equal(retried.fiscalInvoice?.voucherNumber, 1);
+      assert.equal((retried.ticketPayload as Partial<SaleTicketPayload>).customer?.address, fiscalRecipient.address);
+    } finally {
+      reject = false;
+    }
+
+    const { sale: reuse } = await salesService.createSale(businessId, userId, {
+      items, customerId, paymentMethod: 'transfer',
+    });
+    assert.equal(reuse.fiscalInvoice?.voucherType, 1, reuse.billingError ?? undefined);
+    assert.equal(reuse.fiscalInvoice?.pointOfSale, 12);
+    assert.equal(reuse.fiscalInvoice?.voucherNumber, 2);
+    assert.equal((reuse.ticketPayload as Partial<SaleTicketPayload>).customer?.address, 'Domicilio fiscal nuevo');
+
+    const { sale: zeroAdvance } = await salesService.createSale(businessId, userId, {
+      items, customerId, paymentMethod: 'transfer', initialPayment: 0,
+    });
+    assert.equal(zeroAdvance.billingStatus, 'not_applicable');
+    assert.equal(zeroAdvance.initialPayment, 0);
+
+    const consumer = await Customer.create({ businessId, name: 'Consumidor identificado', documentType: 96, documentNumber: '30123456' });
+    const { sale: invoiceB } = await salesService.createSale(businessId, userId, {
+      items, customerId: String(consumer._id), paymentMethod: 'credit_card',
+    });
+    assert.equal(invoiceB.fiscalInvoice?.voucherType, 6, invoiceB.billingError ?? undefined);
+    assert.equal(invoiceB.fiscalInvoice?.documentType, 99);
+    assert.equal(invoiceB.fiscalInvoice?.documentNumber, 0);
+    assert.equal(invoiceB.customer?.documentNumber, '30123456');
+
+    const { sale: identifiedB } = await salesService.createSale(businessId, userId, {
+      items: [{ ...items[0], price: 10_000_000 }],
+      customerId: String(consumer._id), paymentMethod: 'credit_card',
+    });
+    assert.equal(identifiedB.fiscalInvoice?.documentType, 96, identifiedB.billingError ?? undefined);
+    assert.equal(identifiedB.fiscalInvoice?.documentNumber, 30123456);
+
+    const cashRegister = await CashRegisterSession.create({ businessId, openedByUserId: userId });
+    const { sale: cashAdvance } = await salesService.createSale(businessId, userId, {
+      items, customerId, paymentMethod: 'cash', initialPayment: 50,
+    });
+    assert.equal(cashAdvance.billingStatus, 'not_applicable');
+    const { sale: transferAdvance } = await salesService.createSale(businessId, userId, {
+      items, customerId, paymentMethod: 'transfer', initialPayment: 30,
+    });
+    assert.equal(transferAdvance.fiscalInvoice?.total, 121, transferAdvance.billingError ?? undefined);
+    const closing = await CashRegisterSession.findById(cashRegister._id);
+    assert.equal(closing?.expectedCash, 50);
+    assert.equal(closing?.paymentTotals.transfer, 30);
   });
 });

@@ -5,6 +5,7 @@ export interface IBusiness extends Document {
   address: string;
   taxRate: number;
   arcaCuil?: string;
+  barcodeRevision?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -15,6 +16,7 @@ const businessSchema = new Schema<IBusiness>(
     address: { type: String, required: true, trim: true },
     taxRate: { type: Number, required: true, min: 0, default: 21 },
     arcaCuil: { type: String, trim: true },
+    barcodeRevision: { type: Number, select: false },
   },
   {
     timestamps: true,

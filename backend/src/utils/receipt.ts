@@ -1,5 +1,22 @@
 import type { VatTreatment } from '../models/Product';
+import type { InvoiceLetter } from './fiscal-recipient';
 import { type FiscalInvoice, type InvoiceType, type PaymentAllocation, type PaymentMethod, roundAmount } from './sales';
+
+// Xprinter XP-58IIH, with 46 mm of content inside the 48 mm print head.
+const THERMAL_PAPER_WIDTH_MM = 58;
+const THERMAL_MARGIN_MM = 6;
+const thermalPageSizingScript = `<script>
+  const ticket = document.querySelector("main");
+  const pageStyle = document.createElement("style");
+  document.head.append(pageStyle);
+  function sizeThermalPage() {
+    const height = Math.ceil(ticket.getBoundingClientRect().height * 25.4 / 96) + 1;
+    pageStyle.textContent = "@page { size: ${THERMAL_PAPER_WIDTH_MM}mm " + height + "mm; margin: 0; }";
+  }
+  sizeThermalPage();
+  window.addEventListener("load", sizeThermalPage);
+  window.addEventListener("beforeprint", sizeThermalPage);
+</script>`;
 
 export type TicketLineItem = {
   productId: string;
@@ -12,7 +29,7 @@ export type TicketLineItem = {
 };
 
 export type SaleTicketCustomer = {
-  id: string;
+  id?: string;
   name: string;
   email?: string | null;
   phone?: string | null;
@@ -33,6 +50,9 @@ export type SaleTicketPayload = {
   ticketNumber: number;
   createdAt: string;
   invoiceType: InvoiceType;
+  invoiceLetter?: InvoiceLetter;
+  recipientIvaLabel?: string;
+  recipientLegend?: string;
   paymentMethod: PaymentMethod;
   paymentBreakdown: PaymentAllocation[];
   initialPayment?: number | null;
@@ -128,7 +148,7 @@ function paymentLabel(method: PaymentMethod | PaymentAllocation['method']) {
   }
 }
 
-function invoiceLabel(payload: Pick<SaleTicketPayload, 'invoiceType' | 'fiscalInvoice'>) {
+function invoiceLabel(payload: Pick<SaleTicketPayload, 'invoiceType' | 'fiscalInvoice' | 'invoiceLetter'>) {
   if (payload.fiscalInvoice?.voucherType === 1) {
     return 'FACTURA A';
   }
@@ -138,14 +158,14 @@ function invoiceLabel(payload: Pick<SaleTicketPayload, 'invoiceType' | 'fiscalIn
   }
 
   if (payload.fiscalInvoice?.voucherType === 51) {
-    return payload.fiscalInvoice?.issuerName ? 'FACTURA A' : 'FACTURA M';
+    return payload.invoiceLetter === 'A' || payload.fiscalInvoice.issuerName ? 'FACTURA A' : 'FACTURA M';
   }
 
   if (payload.fiscalInvoice?.voucherType === 11) {
     return 'FACTURA C';
   }
 
-  return payload.invoiceType === 'fiscal_ticket' ? 'TICKET FISCAL' : 'CONSUMIDOR FINAL';
+  return payload.invoiceType === 'fiscal_ticket' ? 'TICKET FISCAL' : 'TICKET INTERNO';
 }
 
 function formatTicketCode(payload: SaleTicketPayload) {
@@ -168,6 +188,12 @@ function customerDocumentTypeLabel(documentType?: number | null) {
       return 'CUIT';
     case 86:
       return 'CUIL';
+    case 87:
+      return 'CDI';
+    case 91:
+      return 'Cédula extranjera';
+    case 94:
+      return 'Pasaporte';
     case 96:
       return 'DNI';
     case 99:
@@ -177,7 +203,7 @@ function customerDocumentTypeLabel(documentType?: number | null) {
   }
 }
 
-function buildCustomerRows(customer: SaleTicketCustomer | null) {
+function buildCustomerRows(customer: SaleTicketCustomer | null, ivaLabel?: string) {
   if (!customer) {
     return '';
   }
@@ -186,7 +212,8 @@ function buildCustomerRows(customer: SaleTicketCustomer | null) {
   const address = customer.address?.trim();
 
   return `
-      <div class="line">CLIENTE: ${escapeHtml(customer.name.toUpperCase())}</div>
+      ${customer.name ? `<div class="line">CLIENTE: ${escapeHtml(customer.name.toUpperCase())}</div>` : ''}
+      ${ivaLabel ? `<div class="line">${escapeHtml(ivaLabel)}</div>` : ''}
       ${documentNumber ? `<div class="line">${escapeHtml(customerDocumentTypeLabel(customer.documentType))}: ${escapeHtml(documentNumber)}</div>` : ''}
       ${address ? `<div class="line">DOMICILIO: ${escapeHtml(address.toUpperCase())}</div>` : ''}`;
 }
@@ -210,11 +237,11 @@ function buildTicketItemRows(payload: SaleTicketPayload) {
     .map(
       (item) => `
         <div class="item">
+          <div class="line strong">${escapeHtml(item.description.toUpperCase())}</div>
           <div class="row">
-            <span class="label strong">${escapeHtml(item.description.toUpperCase())}</span>
+            <span class="label">${escapeHtml(`${item.quantity} X ${formatTicketAmount(item.unitPrice)}`)}</span>
             <span class="value strong">${escapeHtml(formatTicketAmount(item.lineTotal))}</span>
           </div>
-          <div class="subline">${escapeHtml(`${item.quantity} X ${formatTicketAmount(item.unitPrice)}`)}</div>
           ${item.barcode ? `<div class="subline">COD: ${escapeHtml(item.barcode)}</div>` : ''}
         </div>
       `,
@@ -252,11 +279,11 @@ export function buildSaleTicketHtmlWithOptions(
   const showDiscount = payload.discountAmount > 0;
   const itemRows = buildTicketItemRows(payload);
   const paymentRows = buildPaymentRows(payload);
-  const customerRows = buildCustomerRows(payload.customer);
+  const customerRows = buildCustomerRows(payload.customer, payload.recipientIvaLabel);
   const showConsumerLabel =
-    payload.invoiceType === 'consumer_final' ||
-    payload.fiscalInvoice?.documentType === 99 ||
-    payload.fiscalInvoice?.documentNumber === 0;
+    payload.customer?.conditionIvaReceptorId
+      ? payload.customer.conditionIvaReceptorId === 5
+      : payload.invoiceType === 'consumer_final' || payload.fiscalInvoice?.documentType === 99;
 
   return `<!doctype html>
 <html lang="es">
@@ -278,11 +305,12 @@ export function buildSaleTicketHtmlWithOptions(
         text-transform: uppercase;
       }
       .ticket {
-        width: 80mm;
+        width: ${THERMAL_PAPER_WIDTH_MM}mm;
         margin: 0 auto;
-        padding: 5mm 4mm 6mm;
-        font-size: 11px;
-        line-height: 1.2;
+        padding: 5mm ${THERMAL_MARGIN_MM}mm 12mm;
+        font-size: 10px;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
       }
       .store-name {
         font-size: 20px;
@@ -301,7 +329,7 @@ export function buildSaleTicketHtmlWithOptions(
         display: flex;
         align-items: flex-start;
         justify-content: space-between;
-        gap: 8px;
+        gap: 5px;
         margin: 1px 0;
       }
       .label {
@@ -312,7 +340,7 @@ export function buildSaleTicketHtmlWithOptions(
       .value {
         flex: 0 0 auto;
         text-align: right;
-        white-space: nowrap;
+        max-width: 55%;
       }
       .strong {
         font-weight: 700;
@@ -325,7 +353,7 @@ export function buildSaleTicketHtmlWithOptions(
         font-weight: 700;
       }
       .total-row {
-        font-size: 18px;
+        font-size: 14px;
         font-weight: 700;
         margin-top: 3px;
       }
@@ -341,8 +369,8 @@ export function buildSaleTicketHtmlWithOptions(
         text-align: center;
       }
       .qr-block img {
-        width: 126px;
-        height: 126px;
+        width: 30mm;
+        height: 30mm;
         display: block;
         margin: 0 auto 6px;
       }
@@ -350,15 +378,14 @@ export function buildSaleTicketHtmlWithOptions(
         font-weight: 700;
       }
       @page {
-        size: 80mm auto;
         margin: 0;
       }
       @media print {
         html, body {
-          width: 80mm;
+          width: ${THERMAL_PAPER_WIDTH_MM}mm;
         }
         .ticket {
-          width: 80mm;
+          width: ${THERMAL_PAPER_WIDTH_MM}mm;
         }
       }
     </style>
@@ -376,8 +403,9 @@ export function buildSaleTicketHtmlWithOptions(
 
       <div class="line">COD. ${escapeHtml(formatTicketCode(payload))} - ${escapeHtml(invoiceLabel(payload))}</div>
       ${payload.fiscalInvoice?.legend ? `<div class="line">${escapeHtml(payload.fiscalInvoice.legend)}</div>` : ''}
-      <div class="line">P.V. NRO. ${escapeHtml(formatPointOfSale(payload))} - NRO. T. ${escapeHtml(formatTicketNumber(payload.fiscalInvoice?.voucherNumber ?? payload.ticketNumber))}</div>
-      <div class="line">FECHA ${escapeHtml(formatTicketDate(payload.createdAt, payload.fiscalInvoice?.fiscalDate))}    HORA ${escapeHtml(formatTicketTime(payload.createdAt))}</div>
+      ${payload.recipientLegend ? `<div class="line">${escapeHtml(payload.recipientLegend)}</div>` : ''}
+      <div class="line">P.V. ${escapeHtml(formatPointOfSale(payload))} T. ${escapeHtml(formatTicketNumber(payload.fiscalInvoice?.voucherNumber ?? payload.ticketNumber))}</div>
+      <div class="line">${escapeHtml(formatTicketDate(payload.createdAt, payload.fiscalInvoice?.fiscalDate))} · ${escapeHtml(formatTicketTime(payload.createdAt))}</div>
 
       <div class="separator"></div>
 
@@ -432,8 +460,7 @@ export function buildSaleTicketHtmlWithOptions(
           : ''
       }
 
-      <div class="center footer-legend">REGIMEN DE TRANSPARENCIA FISCAL AL</div>
-      <div class="center footer-legend">CONSUMIDOR (LEY 27.743)</div>
+      <div class="center footer-legend">REGIMEN DE TRANSPARENCIA FISCAL AL CONSUMIDOR (LEY 27.743)</div>
       <div class="center">${escapeHtml(vatLabel)}: ${escapeHtml(formatTicketAmount(vatAmount))}</div>
 
       ${
@@ -455,6 +482,7 @@ export function buildSaleTicketHtmlWithOptions(
           : ''
       }
     </main>
+    ${thermalPageSizingScript}
   </body>
 </html>`;
 }
@@ -479,11 +507,12 @@ export function buildAfipTestTicketHtml(payload: AfipTestTicketPayload) {
         text-transform: uppercase;
       }
       .ticket {
-        width: 80mm;
+        width: ${THERMAL_PAPER_WIDTH_MM}mm;
         margin: 0 auto;
-        padding: 5mm 4mm 6mm;
-        font-size: 11px;
-        line-height: 1.2;
+        padding: 5mm ${THERMAL_MARGIN_MM}mm 12mm;
+        font-size: 10px;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
       }
       .store-name {
         font-size: 18px;
@@ -496,19 +525,18 @@ export function buildAfipTestTicketHtml(payload: AfipTestTicketPayload) {
       .row {
         display: flex;
         justify-content: space-between;
-        gap: 8px;
+        gap: 5px;
         margin: 2px 0;
       }
       .value {
-        white-space: nowrap;
+        max-width: 55%;
         text-align: right;
       }
       .total-row {
-        font-size: 16px;
+        font-size: 14px;
         font-weight: 700;
       }
       @page {
-        size: 80mm auto;
         margin: 0;
       }
     </style>
@@ -536,6 +564,7 @@ export function buildAfipTestTicketHtml(payload: AfipTestTicketPayload) {
 
       <div class="row total-row"><span>TOTAL</span><span class="value">${escapeHtml(formatCurrency(payload.total))}</span></div>
     </main>
+    ${thermalPageSizingScript}
   </body>
 </html>`;
 }

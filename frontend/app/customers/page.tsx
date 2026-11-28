@@ -1,5 +1,4 @@
 "use client";
-import { customerSheet } from "@/lib/excel-sheets";
 
 import { useMemo, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -18,6 +17,7 @@ import {
 import { toast } from "sonner";
 
 import { CustomerAccount } from "@/components/customer-account";
+import { ExistingSaleInvoiceDialog, InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,10 +47,11 @@ import {
   type CreateCustomerInput,
   type Customer,
   type CustomerProfile,
-  type InvoiceType,
   type PaymentMethod,
   type Product,
+  type SaleInvoiceSelection,
 } from "@/lib/api";
+import { INVOICE_A_CONDITIONS, isFiscalRecipientRejection, storedInvoiceLetter } from "@/lib/invoice-checkout";
 import {
   useCreateCustomer,
   useCustomers,
@@ -58,6 +59,7 @@ import {
   useUpdateCustomer,
 } from "@/lib/hooks/use-customers";
 import { useProducts } from "@/lib/hooks/use-products";
+import { matchesBarcode } from "@/lib/api/products";
 import { useCreateSale, useRetrySaleBilling, useSales } from "@/lib/hooks/use-sales";
 import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { apiRequest } from "@/lib/api/client";
@@ -66,12 +68,17 @@ import { formatCurrency } from "@/lib/utils";
 const DOCUMENT_TYPES = [
   { value: "80", label: "CUIT" },
   { value: "86", label: "CUIL" },
+  { value: "87", label: "CDI" },
+  { value: "91", label: "Cédula extranjera" },
+  { value: "94", label: "Pasaporte" },
   { value: "96", label: "DNI" },
 ] as const;
 
 const IVA_CONDITIONS = [
   { value: "1", label: "IVA Responsable Inscripto", shortLabel: "Resp. Inscripto" },
   { value: "6", label: "Responsable Monotributo", shortLabel: "Monotributo" },
+  { value: "13", label: "Monotributista Social", shortLabel: "Monotributo social" },
+  { value: "16", label: "Monotributo Trabajador Independiente Promovido", shortLabel: "Monotributo promovido" },
   { value: "4", label: "IVA Sujeto Exento", shortLabel: "Exento" },
   { value: "5", label: "Consumidor Final", shortLabel: "Consumidor final" },
   { value: "15", label: "IVA No Alcanzado", shortLabel: "No alcanzado" },
@@ -165,18 +172,11 @@ function ivaConditionLabel(conditionId?: number | null) {
 }
 
 function isInvoiceAProfile(customer: Customer) {
-  return customer.documentType === 80 && customer.conditionIvaReceptorId === 1;
+  return customer.documentType === 80 && INVOICE_A_CONDITIONS.some(option => option.value === customer.conditionIvaReceptorId);
 }
 
 function isFiscalReady(customer: Customer) {
-  const hasDocument = Boolean(customer.documentType && customer.documentNumber.trim());
-  const hasAddress = Boolean(customer.address.trim());
-
-  if (isInvoiceAProfile(customer)) {
-    return onlyDigits(customer.documentNumber).length >= 11 && hasAddress;
-  }
-
-  return hasDocument && hasAddress;
+  return Boolean(storedInvoiceLetter(customer));
 }
 
 function customerMatchesSearch(customer: Customer, search: string) {
@@ -206,10 +206,8 @@ function productMatchesSearch(product: Product, search: string) {
     return true;
   }
 
-  return [product.name, product.barcode ?? "", ...(product.alternateBarcodes ?? []), product.category ?? "", product.supplier ?? ""]
-    .join(" ")
-    .toLowerCase()
-    .includes(needle);
+  return matchesBarcode(product, needle) || [product.name, product.category ?? "", product.supplier ?? ""]
+    .join(" ").toLowerCase().includes(needle);
 }
 
 function isSaphirusProduct(product: Product) {
@@ -311,7 +309,8 @@ export default function CustomersPage() {
   const [cart, setCart] = useState<CustomerCartItem[]>([]);
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
-  const [invoiceType, setInvoiceType] = useState<InvoiceType>("fiscal_ticket");
+  const [showInvoiceDialog, setShowInvoiceDialog] = useState(false);
+  const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, "mixed">>("cash");
 
   const customers = customersQuery.data ?? EMPTY_CUSTOMERS;
@@ -403,10 +402,8 @@ export default function CustomersPage() {
   const paidNow = initialPayment.trim() ? Number(initialPayment) : 0;
   const invalidAdvance = onAccount && (!Number.isFinite(paidNow) || paidNow < 0 || paidNow > Math.round(cartTotal * 100) / 100);
 
-  const saleFiscalMessage =
-    saleCustomer && invoiceType === "fiscal_ticket" && !isFiscalReady(saleCustomer)
-      ? "Completá documento, condición IVA y domicilio fiscal antes de facturar a nombre del cliente."
-      : null;
+  const requiresFiscalInvoice = paymentMethod !== "cash" && (!onAccount || Number(paidNow.toFixed(2)) > 0);
+  const savedInvoiceLetter = storedInvoiceLetter(saleCustomer);
 
   const openCreateCustomerModal = () => {
     setEditingCustomer(null);
@@ -428,7 +425,6 @@ export default function CustomersPage() {
     setInitialPayment("0");
     setCart([]);
     setProductSearch("");
-    setInvoiceType(isFiscalReady(customer) ? "fiscal_ticket" : "consumer_final");
     setPaymentMethod("cash");
   };
 
@@ -439,6 +435,7 @@ export default function CustomersPage() {
   };
 
   const closeSaleModal = () => {
+    setShowInvoiceDialog(false);
     setSaleCustomer(null);
     setCart([]);
     setProductSearch("");
@@ -581,27 +578,22 @@ export default function CustomersPage() {
     setCart((current) => current.filter((item) => item.product.id !== productId));
   };
 
-  const handleCreateSale = async () => {
+  const handleCreateSale = async (invoice?: SaleInvoiceSelection) => {
     if (!saleCustomer || createSale.isPending || invalidAdvance) {
-      return;
+      return false;
     }
 
     if (!cart.length) {
       toast.error("Agregá al menos un producto.");
-      return;
-    }
-
-    if (saleFiscalMessage) {
-      toast.error(saleFiscalMessage);
-      return;
+      return false;
     }
 
     try {
       const result = await createSale.mutateAsync({
+        ...invoice,
         customerId: saleCustomer.id,
         clientReference: saleReference,
         ...(onAccount ? { initialPayment: paidNow } : {}),
-        invoiceType,
         paymentMethod,
         printRequested: true,
         items: cart.map((item) => ({
@@ -618,35 +610,26 @@ export default function CustomersPage() {
           result.sale.billingError ??
             "La factura quedó pendiente. No se descontó stock ni se confirmó la venta.",
         );
-      } else if (onAccount) {
-        if (result.sale.invoiceType === "fiscal_ticket") {
-          try {
-            await downloadSaleReceiptPdf(result.sale);
-          } catch {
-            toast.warning("Venta registrada. Podés descargar la factura desde Historial de ventas.");
-          }
-        }
-        toast.success(`Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`);
       } else {
         try {
           await downloadSaleReceiptPdf(result.sale);
-          toast.success("Venta registrada. Se descargó el comprobante.");
+          toast.success(onAccount
+            ? `Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`
+            : "Venta registrada. Se descargó el comprobante.");
         } catch {
           toast.warning("Venta registrada. Podés descargar el comprobante desde Historial de ventas.");
         }
       }
+      return true;
     } catch (error) {
       toast.error(getErrorMessage(error, "No se pudo crear la venta"));
+      return false;
     }
   };
 
   return (
     <AppShell
-      excelExport={{
-        fileName: "clientes",
-        disabled: customersQuery.isPending || customersQuery.isError,
-        sheets: () => [customerSheet(filteredCustomers)],
-      }}
+      
       title="Clientes"
       subtitle="Relaciones, datos fiscales e historial comercial"
       headerVariant="customers"
@@ -892,13 +875,16 @@ export default function CustomersPage() {
                       <Button
                         size="sm"
                         className="gap-2"
-                        onClick={() => void handleRetryPendingInvoice(sale.id)}
+                        onClick={() => {
+                          if (isFiscalRecipientRejection(sale.billingError)) setInvoiceSaleId(sale.id);
+                          else void handleRetryPendingInvoice(sale.id);
+                        }}
                         disabled={retrySaleBilling.isPending}
                       >
                         <ReceiptText className="h-4 w-4" />
                         {retrySaleBilling.isPending && retrySaleBilling.variables === sale.id
                           ? "Generando..."
-                          : "Generar factura"}
+                          : isFiscalRecipientRejection(sale.billingError) ? "Corregir datos fiscales" : "Generar factura"}
                       </Button>
                     </div>
                   </div>
@@ -1545,24 +1531,14 @@ export default function CustomersPage() {
 
                 <fieldset disabled={createSale.isPending} className="min-w-0 space-y-3 rounded-xl border p-3">
                   <legend className="px-1 font-semibold">Comprobante</legend>
-                  <Label htmlFor="sale-invoice-type">Tipo de comprobante</Label>
-                  <Select id="sale-invoice-type" value={invoiceType}
-                    onChange={event => setInvoiceType(event.target.value as InvoiceType)}>
-                    <option value="consumer_final">Registro interno</option>
-                    <option value="fiscal_ticket">Factura fiscal</option>
-                  </Select>
-                  <p className="text-sm text-[var(--muted)]">
-                    {onAccount ? "La factura se emite por el total; los cobros quedan imputados a la venta." : "El comprobante se asocia al cliente seleccionado."}
+                  <p aria-live="polite" className="font-medium">
+                    {requiresFiscalInvoice
+                      ? savedInvoiceLetter ? `Factura ${savedInvoiceLetter} por ARCA` : "Factura por ARCA"
+                      : "Ticket interno"}
                   </p>
-                  {saleFiscalMessage && (
-                    <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                      <p>{saleFiscalMessage}</p>
-                      <Button variant="outline" className="mt-2" onClick={() => {
-                        closeSaleModal();
-                        openEditCustomerModal(saleCustomer);
-                      }}>Completar datos del cliente</Button>
-                    </div>
-                  )}
+                  <p className="text-sm text-[var(--muted)]">
+                    {onAccount && requiresFiscalInvoice ? "La factura se emite por el total de la venta." : "El comprobante se asocia al cliente seleccionado."}
+                  </p>
                 </fieldset>
               </div>
             )}
@@ -1580,9 +1556,15 @@ export default function CustomersPage() {
               ) : (
                 <div className="flex flex-wrap gap-2">
                   <Button variant="outline" disabled={createSale.isPending} onClick={() => setSaleStep("products")}>Volver a productos</Button>
-                  <Button onClick={() => void handleCreateSale()}
-                    disabled={!cart.length || createSale.isPending || invalidAdvance || Boolean(saleFiscalMessage)}>
-                    {createSale.isPending ? "Guardando…" : onAccount && invoiceType === "fiscal_ticket" ? "Facturar venta a cuenta" : onAccount ? "Registrar venta a cuenta" : invoiceType === "fiscal_ticket" ? "Cobrar y facturar" : "Confirmar cobro"}
+                  <Button onClick={() => {
+                    if (requiresFiscalInvoice && savedInvoiceLetter !== "B") {
+                      setShowInvoiceDialog(true);
+                    } else {
+                      void handleCreateSale(requiresFiscalInvoice && savedInvoiceLetter ? { invoiceLetter: savedInvoiceLetter } : undefined);
+                    }
+                  }}
+                    disabled={!cart.length || createSale.isPending || invalidAdvance}>
+                    {createSale.isPending ? "Guardando…" : onAccount ? "Registrar venta a cuenta" : "Confirmar cobro"}
                   </Button>
                 </div>
               )}
@@ -1590,6 +1572,19 @@ export default function CustomersPage() {
           </ModalPanel>
         </Modal>
       ) : null}
+      {saleCustomer && showInvoiceDialog && (
+        <InvoiceCheckoutDialog
+          customer={saleCustomer}
+          total={cartTotal}
+          initialLetter={savedInvoiceLetter === "A" ? "A" : undefined}
+          onClose={() => setShowInvoiceDialog(false)}
+          onConfirm={handleCreateSale}
+        />
+      )}
+      {invoiceSaleId && (
+        <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
+          onIssued={async (sale) => { await downloadSaleReceiptPdf(sale); }} />
+      )}
     </AppShell>
   );
 }

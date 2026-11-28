@@ -62,7 +62,7 @@ export async function buildArcaQrDataUrl(input: BuildArcaQrInput) {
 
   return QRCode.toDataURL(qrUrl, {
     errorCorrectionLevel: "M",
-    margin: 1,
-    width: 148,
+    margin: 4,
+    scale: 4,
   });
 }

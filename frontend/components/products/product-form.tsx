@@ -4,9 +4,8 @@ import { SupplierSelect } from "@/components/products/supplier-select";
 
 import { useProductCategories } from "@/lib/hooks/use-products";
 
-import { ExcelExport } from "@/components/ui/excel-export";
-import { productSheet } from "@/lib/excel-sheets";
 import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -20,12 +19,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import type { CreateProductInput, VatTreatment } from "@/lib/api";
+import { generateProductBarcode } from "@/lib/api/products";
 
 type ProductFormProps = {
   onSubmit: (payload: CreateProductInput) => Promise<void>;
   isLoading?: boolean;
   initialValues?: CreateProductInput;
   mode?: "create" | "edit";
+  updatedAt?: string;
 };
 
 const VAT_OPTIONS = [0, 2.5, 5, 10.5, 21, 27] as const;
@@ -36,6 +37,7 @@ const INITIAL_VALUES: CreateProductInput = {
   alternateBarcodes: [],
   price: 0,
   cost: 0,
+  profitPercentage: 30,
   stock: 0,
   category: "",
   supplier: "",
@@ -48,13 +50,31 @@ export function ProductForm({
   isLoading,
   initialValues,
   mode = "create",
+  updatedAt,
 }: ProductFormProps) {
   const { data: categories = [], isError: categoriesError, isPending: categoriesLoading } = useProductCategories();
-  const [values, setValues] = useState<CreateProductInput>(initialValues ?? INITIAL_VALUES);
+  const normalizedInitial = initialValues ? {
+    ...initialValues,
+    profitPercentage: initialValues.profitPercentage ?? (initialValues.cost > 0 ? ((initialValues.price - initialValues.cost) / initialValues.cost) * 100 : 0),
+  } : INITIAL_VALUES;
+  const [values, setValues] = useState<CreateProductInput>(normalizedInitial);
   const [eanDraft, setEanDraft] = useState("");
   const [stockAdjustment, setStockAdjustment] = useState(0);
   const [stockError, setStockError] = useState("");
+  const generateBarcode = useMutation({
+    mutationFn: generateProductBarcode,
+    onSuccess: (barcode) => setValues((previous) => ({
+      ...previous,
+      barcode,
+      alternateBarcodes: previous.alternateBarcodes?.filter((code) => code !== barcode),
+    })),
+  });
   const isEditMode = mode === "edit";
+  const updatedAtDate = updatedAt ? new Date(updatedAt) : null;
+  const salePrice = initialValues && isEditMode && values.cost === initialValues.cost &&
+    (values.cost === 0 || values.profitPercentage === normalizedInitial.profitPercentage)
+    ? initialValues.price
+    : Number((values.cost * (1 + values.profitPercentage / 100)).toFixed(2));
   const finalStock = isEditMode ? values.stock + stockAdjustment : values.stock;
 
   const handleChange = <K extends keyof CreateProductInput>(
@@ -76,6 +96,7 @@ export function ProductForm({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (generateBarcode.isPending) return;
 
     if (eanDraft.trim()) {
       addAlternateBarcodes();
@@ -91,6 +112,7 @@ export function ProductForm({
 
     await onSubmit({
       ...values,
+      price: salePrice,
       stock: finalStock,
     });
   };
@@ -107,6 +129,13 @@ export function ProductForm({
               ? "Actualizá datos y ajustá el stock hacia arriba o hacia abajo sin perder el control del catálogo."
               : "Cargá precio, proveedor y stock. El código de barras es opcional para que también existan ítems manuales en el catálogo."}
           </p>
+          {isEditMode ? (
+            <p className="mt-2 text-sm text-[var(--muted)]">
+              Última actualización: {updatedAtDate && Number.isFinite(updatedAtDate.getTime())
+                ? new Intl.DateTimeFormat("es-AR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Argentina/Buenos_Aires" }).format(updatedAtDate)
+                : "fecha no disponible"}
+            </p>
+          ) : null}
         </CardHeader>
         <CardContent>
           <form className="grid gap-4 md:grid-cols-2" onSubmit={handleSubmit}>
@@ -123,25 +152,43 @@ export function ProductForm({
 
             <div className="space-y-2">
               <Label htmlFor="barcode">Código de barras principal</Label>
-              <Input
-                id="barcode"
-                placeholder="Opcional"
-                value={values.barcode ?? ""}
-                onChange={(event) => {
-                  const barcode = event.target.value;
-                  setValues((previous) => ({
-                    ...previous,
-                    barcode,
-                    alternateBarcodes: previous.alternateBarcodes?.filter(
-                      (code) => code !== barcode.replace(/\s+/g, ""),
-                    ),
-                  }));
-                }}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="barcode"
+                  className="min-w-36 flex-1"
+                  disabled={generateBarcode.isPending}
+                  placeholder="Opcional"
+                  value={values.barcode ?? ""}
+                  onChange={(event) => {
+                    const barcode = event.target.value;
+                    setValues((previous) => ({
+                      ...previous,
+                      barcode,
+                      alternateBarcodes: previous.alternateBarcodes?.filter(
+                        (code) => code !== barcode.replace(/\s+/g, ""),
+                      ),
+                    }));
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={generateBarcode.isPending || isLoading || Boolean(values.barcode?.trim())}
+                  onClick={() => generateBarcode.mutate()}
+                >
+                  {generateBarcode.isPending ? "Generando…" : "Generar código de barras"}
+                </Button>
+              </div>
+              {generateBarcode.isError && <p role="alert" className="text-sm text-red-700">{generateBarcode.error.message}</p>}
             </div>
 
             <div className="space-y-2 md:col-span-2">
-              <Label htmlFor="alternate-barcodes">Códigos de barras alternativos</Label>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <Label htmlFor="alternate-barcodes">Códigos de barras alternativos</Label>
+                <span className="text-xs text-[var(--muted)]">
+                  {(values.alternateBarcodes ?? []).length} cargados · sin límite
+                </span>
+              </div>
               <div className="flex flex-wrap gap-2">
                 {(values.alternateBarcodes ?? []).map((code) => (
                   <button
@@ -155,19 +202,24 @@ export function ProductForm({
                   </button>
                 ))}
               </div>
-              <Input
-                id="alternate-barcodes"
-                placeholder="Agregá un código de barras con Enter o coma"
-                value={eanDraft}
-                onChange={(event) => setEanDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === ",") {
-                    event.preventDefault();
-                    addAlternateBarcodes();
-                  }
-                }}
-                onBlur={addAlternateBarcodes}
-              />
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id="alternate-barcodes"
+                  placeholder="Agregá un código de barras con Enter o coma"
+                  value={eanDraft}
+                  onChange={(event) => setEanDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === ",") {
+                      event.preventDefault();
+                      addAlternateBarcodes();
+                    }
+                  }}
+                  onBlur={addAlternateBarcodes}
+                />
+                <Button type="button" variant="outline" onClick={addAlternateBarcodes} disabled={!eanDraft.trim()}>
+                  Agregar códigos
+                </Button>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -188,16 +240,17 @@ export function ProductForm({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="price">Precio</Label>
+              <Label htmlFor="profitPercentage">Porcentaje de ganancia (%)</Label>
               <Input
-                id="price"
+                id="profitPercentage"
                 type="number"
-                min="0"
-                step="0.01"
+                min="-100"
+                step="1"
                 required
-                value={values.price}
-                onChange={(event) => handleChange("price", Number(event.target.value))}
+                value={values.profitPercentage}
+                onChange={(event) => handleChange("profitPercentage", Number(event.target.value))}
               />
+              <p className="text-sm text-[var(--muted)]">Precio de venta: {new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" }).format(salePrice)}</p>
             </div>
 
             <div className="space-y-2">
@@ -288,15 +341,8 @@ export function ProductForm({
             </div>
 
             <div className="md:col-span-2 flex flex-wrap justify-end gap-2">
-              <ExcelExport
-                options={{
-                  fileName: "producto",
-                  sheets: () => [
-                    productSheet([{ ...values, id: "", soldCount: 0, stock: finalStock }]),
-                  ],
-                }}
-              />
-              <Button type="submit" disabled={isLoading || categoriesLoading || categoriesError}>
+              
+              <Button type="submit" disabled={isLoading || generateBarcode.isPending || categoriesLoading || categoriesError}>
                 {isLoading ? "Guardando..." : isEditMode ? "Guardar cambios" : "Guardar producto"}
               </Button>
             </div>
