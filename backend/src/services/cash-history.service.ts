@@ -52,7 +52,7 @@ export async function listCashHistory(businessId: string, from: string, to: stri
 
   const [current, legacy] = await Promise.all([
     CashRegisterSession.find(nativeFilter).select('openedAt closedAt openingCash salesTotal actualCash paymentTotals supplierPaymentTotals').lean(),
-    db.collection<ArchivedShift>('dsi_cajas').find(legacyFilter).toArray(),
+    db.collection<ArchivedShift>('cashregistersessions').find({ ...legacyFilter, source: 'dsi' }).toArray(),
   ]);
   const rows = [
     ...current.map(row => ({
@@ -68,13 +68,13 @@ export async function listCashHistory(businessId: string, from: string, to: stri
 }
 
 export async function getHistoricalShift(businessId: string, id: number) {
-  const shift = await CashRegisterSession.db.db!.collection<ArchivedShift>('dsi_cajas').findOne({
-    businessId: new Types.ObjectId(businessId), Id: id,
+  const shift = await CashRegisterSession.db.db!.collection<ArchivedShift>('cashregistersessions').findOne({
+    businessId: new Types.ObjectId(businessId), source: 'dsi', Id: id,
   });
   if (!shift) throw new AppError('Turno no encontrado', 404);
   const db = CashRegisterSession.db.db!;
-  const shifts = await db.collection<ArchivedShift>('dsi_cajas').find({
-    businessId: shift.businessId, Usuario: shift.Usuario,
+  const shifts = await db.collection<ArchivedShift>('cashregistersessions').find({
+    businessId: shift.businessId, source: 'dsi', Usuario: shift.Usuario,
   }).sort({ Apertura: 1, Id: 1 }).toArray();
 
   // Use half-open intervals so a receipt at a shared boundary belongs to the new shift.
@@ -86,9 +86,9 @@ export async function getHistoricalShift(businessId: string, id: number) {
   const interval = intervals.find(row => row.id === shift.Id)!;
   const ambiguous = intervals.filter(row => row.id !== shift.Id &&
     (!interval.end || row.start < interval.end) && (!row.end || row.end > interval.start));
-  const paymentRows = await db.collection('dsi_recibos').aggregate<{ _id: string; amount: number }>([
+  const paymentRows = await db.collection('receipts').aggregate<{ _id: string; amount: number }>([
     { $match: {
-      businessId: shift.businessId, UserAlta: shift.Usuario, FechaBaja: null,
+      businessId: shift.businessId, source: 'dsi', UserAlta: shift.Usuario, FechaBaja: null,
       FechaAlta: { $gte: interval.start, ...(interval.end ? { $lt: interval.end } : {}) },
       ...(ambiguous.length ? { $nor: ambiguous.map(row => ({
         FechaAlta: { $gte: row.start, ...(row.end ? { $lt: row.end } : {}) },
@@ -110,15 +110,15 @@ export async function summarizeHistoricalCash(businessId: Types.ObjectId, from: 
   const isOrder = { $and: [{ $eq: ['$Tipo', 'F'] }, { $eq: ['$Letra', 'X'] }] };
   const identifiedOrder = { $and: [isOrder, { $gt: ['$IdEntidad', 0] }] };
   const [shifts, sales, payments, orderSeries] = await Promise.all([
-    db.collection('dsi_cajas').aggregate([
-      { $match: { businessId, $or: [{ Apertura: { $gte: low, $lte: high } }, { Cierre: { $gte: low, $lte: high } }] } },
+    db.collection('cashregistersessions').aggregate([
+      { $match: { businessId, source: 'dsi', $or: [{ Apertura: { $gte: low, $lte: high } }, { Cierre: { $gte: low, $lte: high } }] } },
       { $group: { _id: null, openingTotal: { $sum: { $cond: [opening, '$AperturaCaja', 0] } },
         closedTotal: { $sum: { $cond: [closure, '$CierreCaja', 0] } },
         closedCount: { $sum: { $cond: [closure, 1, 0] } },
       } },
     ]).next(),
-    db.collection('dsi_ventas').aggregate([
-      { $match: { businessId, Fecha: date, FechaBaja: null } },
+    db.collection('sales').aggregate([
+      { $match: { businessId, source: 'dsi', Fecha: date, FechaBaja: null } },
       { $group: { _id: null, salesTotal: { $sum: { $multiply: ['$ImpTotal', '$Signo'] } },
         salesCount: { $sum: { $cond: [{ $eq: ['$Tipo', 'F'] }, 1, 0] } },
         orderCount: { $sum: { $cond: [isOrder, 1, 0] } },
@@ -127,12 +127,12 @@ export async function summarizeHistoricalCash(businessId: Types.ObjectId, from: 
         identifiedOrderTotal: { $sum: { $cond: [identifiedOrder, '$ImpTotal', 0] } },
       } },
     ]).next(),
-    db.collection('dsi_recibos').aggregate<{ _id: string; amount: number }>([
-      { $match: { businessId, Fecha: date, FechaBaja: null } },
+    db.collection('receipts').aggregate<{ _id: string; amount: number }>([
+      { $match: { businessId, source: 'dsi', Fecha: date, FechaBaja: null } },
       ...archivedReceiptPaymentStages,
     ]).toArray(),
-    db.collection('dsi_ventas').aggregate([
-      { $match: { businessId, Fecha: date, FechaBaja: null, Tipo: 'F', Letra: 'X' } },
+    db.collection('sales').aggregate([
+      { $match: { businessId, source: 'dsi', Fecha: date, FechaBaja: null, Tipo: 'F', Letra: 'X' } },
       { $group: {
         _id: { $cond: [
           { $regexMatch: { input: { $ifNull: ['$Numero', ''] }, regex: /^\d{12}$/ } },

@@ -1085,6 +1085,7 @@ export class SalesService {
       await Sale.updateOne({
         _id: saleId,
         businessId,
+        source: { $ne: 'dsi' },
         invoiceType: { $ne: 'fiscal_ticket' },
         status: { $ne: 'cancelled' },
       }, {
@@ -1231,7 +1232,7 @@ export class SalesService {
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
-        const sale = await Sale.findOne({ _id: saleId, businessId, status: 'completed' }).session(session);
+        const sale = await Sale.findOne({ _id: saleId, businessId, source: { $ne: 'dsi' }, status: 'completed' }).session(session);
         if (!sale || sale.initialPayment === undefined) throw new AppError('Venta a cuenta no encontrada', 404);
         const receipts = sale.accountReceipts ?? [];
         const recorded = receipts.find(receipt => receipt.reference === input.reference);

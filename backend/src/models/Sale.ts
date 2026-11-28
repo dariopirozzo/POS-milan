@@ -31,6 +31,7 @@ export interface ISaleCustomerSnapshot {
 
 export interface ISale extends Document {
   businessId: Types.ObjectId;
+  source?: 'milan' | 'dsi';
   createdByUserId?: Types.ObjectId;
   customerId?: Types.ObjectId;
   customerSnapshot?: ISaleCustomerSnapshot | null;
@@ -95,6 +96,7 @@ const saleCustomerSnapshotSchema = new Schema<ISaleCustomerSnapshot>(
 const saleSchema = new Schema<ISale>(
   {
     businessId: { type: Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
+    source: { type: String, enum: ['milan', 'dsi'], default: 'milan', index: true },
     createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', index: true },
     customerSnapshot: { type: saleCustomerSnapshotSchema },

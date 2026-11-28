@@ -110,8 +110,8 @@ router.get('/', validate(z.object({
           order: { $dateToString: { date: '$createdAt', timezone: 'America/Argentina/Buenos_Aires' } },
           date: '$createdAt', supplier: 1, total: 1, purchaseNumber: 1, invoiceNumber: 1, source: { $literal: 'local' },
         } },
-        { $unionWith: { coll: 'dsi_compras', pipeline: [
-          { $match: { ...filter, Tipo: 'F' } },
+        { $unionWith: { coll: 'purchases', pipeline: [
+          { $match: { ...filter, source: 'dsi', Tipo: 'F' } },
           { $project: {
             order: { $concat: ['$Fecha', { $substrBytes: [{ $ifNull: ['$FechaAlta', '0000-00-00T00:00:00'] }, 10, 9] }, '.000'] },
             date: '$Fecha', supplierDsiId: '$IdEntidad', total: '$ImpTotal',
@@ -124,7 +124,7 @@ router.get('/', validate(z.object({
         { $limit: limit },
       ]),
       Purchase.countDocuments(filter),
-      Purchase.db.db!.collection('dsi_compras').countDocuments({ ...filter, Tipo: 'F' }),
+      Purchase.countDocuments({ ...filter, source: 'dsi', Tipo: 'F' }),
     ]);
     const suppliers = await Supplier.find({ businessId, dsiId: { $in: rows.filter(row => row.source === 'dsi').map(row => row.supplierDsiId) } }).select('dsiId name').lean();
     const names = new Map(suppliers.map(supplier => [supplier.dsiId, supplier.name]));
@@ -154,14 +154,14 @@ router.get('/', validate(z.object({
     return;
   }
   if (req.query.source === 'dsi') {
-    const collection = Purchase.db.db!.collection('dsi_compras');
-    const filter = { businessId, Tipo: 'F' };
+    const collection = Purchase.db.db!.collection('purchases');
+    const filter = { businessId, source: 'dsi', Tipo: 'F' };
     const [items, total] = await Promise.all([
       collection.find(filter, { projection: { detalle: 0, pagos: 0, imputaciones: 0 } }).sort({ Fecha: -1, IdMovimiento: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
       collection.countDocuments(filter),
     ]);
-    const suppliers = await Purchase.db.db!.collection('dsi_proveedores').find({ businessId, Id: { $in: items.map(item => item.IdEntidad) } }, { projection: { Id: 1, Nombre: 1 } }).toArray();
-    const names = new Map(suppliers.map(item => [item.Id, item.Nombre]));
+    const suppliers = await Supplier.find({ businessId, dsiId: { $in: items.map(item => item.IdEntidad) } }).select('dsiId name').lean();
+    const names = new Map(suppliers.map(item => [item.dsiId, item.name]));
     res.json({ items: items.map(item => ({ id: String(item.IdMovimiento), source: 'dsi', kind: item.Tipo, date: item.Fecha, supplier: names.get(item.IdEntidad) ?? `Proveedor #${item.IdEntidad}`, document: item.comprobante, number: item.Numero, total: item.ImpTotal, cancelled: Boolean(item.FechaBaja) })), total, page });
     return;
   }
@@ -191,32 +191,30 @@ router.get('/:id', validate(z.object({
   const businessId = new Types.ObjectId(req.user.businessId);
   if (req.query.source === 'dsi') {
     if (!/^\d{1,10}$/.test(req.params.id)) throw new AppError('Identificador inválido', 400);
-    const item = await Purchase.db.db!.collection('dsi_compras').findOne({ businessId, IdMovimiento: Number(req.params.id) }, { projection: { signature: 0, businessId: 0 } });
+    const item = await Purchase.db.db!.collection('purchases').findOne({ businessId, source: 'dsi', IdMovimiento: Number(req.params.id) }, { projection: { signature: 0, businessId: 0 } });
     if (!item) throw new AppError('Comprobante no encontrado', 404);
     const supplier = item.IdEntidad != null
-      ? await Supplier.findOne({ businessId, dsiId: item.IdEntidad }).select('name address phone email documentNumber').lean()
+      ? await Supplier.findOne({ businessId, dsiId: item.IdEntidad }).select('name address phone email documentNumber legacyDsi').lean()
       : null;
-    const legacySupplier = !supplier && item.IdEntidad != null
-      ? await Purchase.db.db!.collection('dsi_proveedores').findOne({ businessId, Id: item.IdEntidad }, { projection: { Nombre: 1, Domicilio: 1, Telefono: 1, Email: 1, CUIT: 1 } })
-      : null;
+    const legacySupplier = supplier?.legacyDsi ?? null;
     const lines: Array<{ CodArticulo?: string; Descripcion?: string }> = item.detalle ?? [];
     const codes = [...new Set(lines.filter(line => !line.Descripcion?.trim())
       .map(line => line.CodArticulo).filter((code): code is string => Boolean(code)))];
     const products = codes.length
-      ? await Purchase.db.db!.collection('dsi_productos').find(
-        { businessId, CodArticulo: { $in: codes } }, { projection: { CodArticulo: 1, Descripcion: 1 } },
+      ? await Product.collection.find(
+        { businessId, dsiId: { $in: codes.map(Number).filter(Number.isFinite) } }, { projection: { dsiId: 1, name: 1 } },
       ).toArray()
       : [];
     const productNames = new Map(products
-      .filter(product => typeof product.Descripcion === 'string' && product.Descripcion.trim())
-      .map(product => [product.CodArticulo, product.Descripcion.trim()]));
+      .filter(product => typeof product.name === 'string' && product.name.trim())
+      .map(product => [String(product.dsiId), product.name.trim()]));
     const paymentOrders = await getPaymentOrders(businessId, 'dsi', req.params.id);
     res.json({
       ...item,
       paymentOrders,
       detalle: lines.map(line => ({
         ...line,
-        Descripcion: line.Descripcion?.trim() || productNames.get(line.CodArticulo),
+        Descripcion: line.Descripcion?.trim() || productNames.get(String(Number(line.CodArticulo))),
       })),
       supplierDetails: supplier ?? (legacySupplier ? {
         name: legacySupplier.Nombre,

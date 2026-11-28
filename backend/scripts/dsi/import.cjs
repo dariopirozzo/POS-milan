@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const { createInterface } = require('node:readline');
 const { mongo: { MongoClient, ObjectId } } = require('mongoose');
 const { migratePaymentOrders } = require('./migrate-payment-orders.cjs');
+require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
 const directory = path.resolve(__dirname, '../../../.local/dsi');
 const modules = { productos: ['productos', 'barras_huerfanas'], cajas: ['cajas'], ventas: ['recibos', 'ventas'], clientes: ['clientes'], proveedores: ['proveedores'], compras: ['compras'] };
@@ -12,6 +13,11 @@ const [stage, mode, ...extra] = process.argv.slice(2);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const normalize = code => String(code ?? '').replace(/\s+/g, '').toLowerCase();
 const localDate = value => new Date(value + '-03:00');
+const saleDate = row => new Date(String(row.Fecha) + (row.FechaAlta?.slice(10) || 'T00:00:00') + '-03:00');
+const collectionName = name => name === 'ventas' ? 'sales' : 'dsi_' + name;
+const mongoUri = process.env.MONGODB_URI;
+if (!mongoUri) throw Error('Configurá MONGODB_URI en backend/.env o en el entorno.');
+const databaseName = new URL(mongoUri).pathname.slice(1) || 'pos-milan';
 
 async function* rows(name) {
   const input = createReadStream(path.join(directory, name + '.ndjson'));
@@ -98,20 +104,20 @@ async function main() {
   const manifest = JSON.parse(await readFile(path.join(directory, 'manifest.json')));
   for (const name of modules[stage]) await verify(name, manifest[name]);
   const signature = hash(JSON.stringify(modules[stage].map(name => manifest[name])));
-  const client = new MongoClient('mongodb://127.0.0.1:27028/?replicaSet=milanLocal', { serverSelectionTimeoutMS: 5000 });
+  const client = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 10000 });
   try {
     await client.connect();
-    const live = client.db('milan-db');
+    const live = client.db(databaseName);
     const businesses = await live.collection('businesses').find({}, { projection: { _id: 1 } }).limit(2).toArray();
-    if (businesses.length !== 1) throw Error('Se esperaba exactamente un comercio en milan-db.');
-    const businessId = businesses[0]._id;
+    if (businesses.length > 1 || (!businesses.length && mode !== '--validar')) throw Error('Se esperaba exactamente un comercio en la base destino.');
+    const businessId = businesses[0]?._id ?? new ObjectId('000000000000000000000001');
     const db = mode === '--ensayo' ? client.db('milan-dsi-ensayo') : live;
     const control = db.collection('dsi_migraciones');
     const stageId = businessId.toHexString() + ':' + stage;
     const current = await control.findOne({ _id: stageId });
     if (current && current.signature !== signature) throw Error('El destino contiene otra exportación de este módulo.');
     const owners = stage === 'productos' ? await productCodes() : new Map();
-    if (stage === 'productos') {
+    if (stage === 'productos' && process.env.DSI_RECOVER_WIPE !== 'true') {
       const native = db.collection('products').find({ businessId, dsiId: { $exists: false } }, { projection: { barcode: 1, alternateBarcodes: 1 } });
       for await (const item of native) {
         if ([item.barcode, ...(item.alternateBarcodes ?? [])].some(code => owners.has(normalize(code)))) {
@@ -121,9 +127,9 @@ async function main() {
     }
     if (stage === 'clientes') {
       const salesMigration = await control.findOne({ _id: businessId.toHexString() + ':ventas', completedAt: { $exists: true } });
-      if (!salesMigration) throw Error('La base de destino debe tener el historial de ventas DSI completo.');
+      if (!salesMigration && mode !== '--validar') throw Error('La base de destino debe tener el historial de ventas DSI completo.');
       const seenIds = new Set(), seenDocuments = new Set();
-      const existing = await db.collection('customers').find({ businessId, dsiId: { $exists: false }, documentNumber: { $type: 'string' } }).toArray();
+      const existing = process.env.DSI_RECOVER_WIPE === 'true' ? [] : await db.collection('customers').find({ businessId, dsiId: { $exists: false }, documentNumber: { $type: 'string' } }).toArray();
       const existingDocuments = new Set(existing.map(row => row.documentNumber.replace(/\D/g, '')));
       for await (const row of rows('clientes')) {
         const customer = toCustomer(row, businessId);
@@ -136,32 +142,34 @@ async function main() {
           seenDocuments.add(customer.documentNumber);
         }
       }
-      if (stage === 'proveedores') {
-        const seen = new Set();
-        for await (const row of rows('proveedores')) {
-          toSupplier(row, businessId);
-          if (seen.has(row.Id)) throw Error('Id de proveedor DSI repetido: ' + row.Id);
-          seen.add(row.Id);
-        }
+    }
+    if (stage === 'proveedores') {
+      const seen = new Set();
+      for await (const row of rows('proveedores')) {
+        toSupplier(row, businessId);
+        if (seen.has(row.Id)) throw Error('Id de proveedor DSI repetido: ' + row.Id);
+        seen.add(row.Id);
       }
-      if (stage === 'compras') {
-        const suppliers = await control.findOne({ _id: businessId.toHexString() + ':proveedores', completedAt: { $exists: true } });
-        if (!suppliers) throw Error('Importá primero los proveedores DSI en el destino.');
-        const ids = new Set(await db.collection('dsi_proveedores').distinct('Id', { businessId }));
-        const seen = new Set();
-        for await (const row of rows('compras')) {
-          if (row.TipoMov !== 'C' || !ids.has(row.IdEntidad) || seen.has(row.IdMovimiento)) throw Error('Compra DSI inválida: ' + row.IdMovimiento);
-          seen.add(row.IdMovimiento);
-        }
+    }
+    if (stage === 'compras') {
+      const suppliers = await control.findOne({ _id: businessId.toHexString() + ':proveedores', completedAt: { $exists: true } });
+      if (!suppliers && mode !== '--validar') throw Error('Importá primero los proveedores DSI en el destino.');
+      const ids = mode === '--validar'
+        ? new Set((await readFile(path.join(directory, 'proveedores.ndjson'), 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line).Id))
+        : new Set(await db.collection('dsi_proveedores').distinct('Id', { businessId }));
+      const seen = new Set();
+      for await (const row of rows('compras')) {
+        if (row.TipoMov !== 'C' || !ids.has(row.IdEntidad) || seen.has(row.IdMovimiento)) throw Error('Compra DSI inválida: ' + row.IdMovimiento);
+        seen.add(row.IdMovimiento);
       }
     }
     if (mode === '--validar') {
-      console.log(stage, 'validado para milan-db', modules[stage].map(name => [name, manifest[name].count]));
+      console.log(stage, 'validado para', databaseName, modules[stage].map(name => [name, manifest[name].count]));
       return;
     }
     await control.updateOne({ _id: stageId, signature }, { $setOnInsert: { signature, businessId, startedAt: new Date() } }, { upsert: true });
     for (const name of modules[stage]) {
-      const collection = db.collection('dsi_' + name);
+      const collection = db.collection(collectionName(name));
       const native = db.collection(name === 'clientes' ? 'customers' : name === 'proveedores' ? 'suppliers' : 'products');
       let archive = [], products = [], total = 0, active = 0;
       async function flush() {
@@ -172,7 +180,16 @@ async function main() {
       for await (const row of rows(name)) {
         const key = row.Id ?? row.IdMovimiento ?? [row.IdArticulo, row.CodBarra, row.IdVariante];
         const id = new ObjectId(hash(JSON.stringify([businessId, name, key])).slice(0, 24));
-        archive.push({ updateOne: { filter: { _id: id, signature }, update: { $setOnInsert: { businessId, signature, ...row } }, upsert: true } });
+        const importedSale = name === 'ventas' ? {
+          source: 'dsi', createdAt: saleDate(row), updatedAt: saleDate(row),
+          status: row.FechaBaja ? 'cancelled' : 'completed',
+          subtotal: Math.abs(Number(row.ImpTotal ?? 0)), total: Math.abs(Number(row.ImpTotal ?? 0)),
+          discountPercentage: 0, discountAmount: Number(row.ImpDescuento ?? 0),
+          invoiceType: 'consumer_final', paymentMethod: 'cash', paymentBreakdown: [],
+          billingStatus: /^\d{14}$/.test(String(row.CAE ?? '').trim()) ? 'billed' : 'not_applicable',
+          ticketStatus: 'not_requested',
+        } : {};
+        archive.push({ updateOne: { filter: { _id: id, signature }, update: { $setOnInsert: { businessId, signature, ...row, ...importedSale } }, upsert: true } });
         if (name === 'productos' && !row.FechaBaja) {
           const alternateBarcodes = [...new Set((row.barras ?? []).map(b => normalize(b.CodBarra)).filter(code => owners.get(code) === row.Id && code !== normalize(row.CodArticulo)))];
           const createdAt = localDate(row.FechaAlta);
@@ -198,7 +215,7 @@ async function main() {
       if (name === 'productos' && await native.countDocuments({ businessId, dsiId: { $exists: true } }) !== active) throw Error('Diferencia en catálogo activo');
       if (name === 'clientes') {
         if (await native.countDocuments({ businessId, dsiId: { $exists: true } }) !== total) throw Error('Diferencia en clientes DSI');
-        for (const history of ['dsi_ventas', 'dsi_recibos']) {
+        for (const history of ['sales', 'dsi_recibos']) {
           await db.collection(history).createIndex({ businessId: 1, IdEntidad: 1, IdMovimiento: -1 });
         }
       }

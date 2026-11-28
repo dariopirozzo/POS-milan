@@ -2,6 +2,9 @@ import { Schema, model, Document, Types } from 'mongoose';
 
 export interface IPurchase extends Document {
   businessId: Types.ObjectId;
+  source?: 'milan' | 'dsi';
+  dsiMovementId?: number;
+  legacyDsi?: Record<string, unknown>;
   supplier: string;
   supplierId?: Types.ObjectId;
   purchaseNumber?: number;
@@ -15,6 +18,9 @@ export interface IPurchase extends Document {
 const purchaseSchema = new Schema<IPurchase>(
   {
     businessId: { type: Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
+    source: { type: String, enum: ['milan', 'dsi'], default: 'milan', index: true },
+    dsiMovementId: { type: Number, index: true },
+    legacyDsi: { type: Schema.Types.Mixed },
     supplier: { type: String, required: true, trim: true },
     supplierId: { type: Schema.Types.ObjectId, ref: 'Supplier', index: true },
     purchaseNumber: { type: Number, min: 1 },

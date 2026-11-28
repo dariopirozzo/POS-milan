@@ -198,6 +198,7 @@ export class CashRegisterService {
         {
           $match: {
             businessId: businessObjectId,
+            source: { $ne: 'dsi' },
             createdAt: { $gte: start, $lte: end },
             $or: [{ status: 'completed' }, { status: { $exists: false } }],
           },
@@ -216,6 +217,7 @@ export class CashRegisterService {
         {
           $match: {
             businessId: businessObjectId,
+            source: { $ne: 'dsi' },
             createdAt: { $gte: start, $lte: end },
             $or: [{ status: 'completed' }, { status: { $exists: false } }],
           },
@@ -224,7 +226,7 @@ export class CashRegisterService {
         { $unionWith: {
           coll: Sale.collection.name,
           pipeline: [
-            { $match: { businessId: businessObjectId, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
+            { $match: { businessId: businessObjectId, source: { $ne: 'dsi' }, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
             { $unwind: '$accountReceipts' },
             { $match: { 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
             { $project: { paymentBreakdown: '$accountReceipts' } },
@@ -254,6 +256,7 @@ export class CashRegisterService {
       ]),
       Sale.find({
         businessId: businessObjectId,
+        source: { $ne: 'dsi' },
         createdAt: { $gte: start, $lte: end },
         $or: [{ status: 'completed' }, { status: { $exists: false } }],
       })
@@ -261,7 +264,7 @@ export class CashRegisterService {
         .limit(entryLimit ?? 50)
         .select('_id createdAt total initialPayment paymentMethod ticketNumber'),
       Sale.aggregate([
-        { $match: { businessId: businessObjectId, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
+        { $match: { businessId: businessObjectId, source: { $ne: 'dsi' }, 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
         { $unwind: '$accountReceipts' },
         { $match: { 'accountReceipts.createdAt': { $gte: start, $lte: end } } },
         { $sort: { 'accountReceipts.createdAt': -1 } },

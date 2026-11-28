@@ -18,6 +18,7 @@ export interface ICustomer extends Document {
   salesRevision?: number;
   dsiId?: number;
   dsiArchivedAt?: Date;
+  legacyDsi?: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,6 +56,7 @@ const customerSchema = new Schema<ICustomer>(
     salesRevision: Number,
     dsiId: Number,
     dsiArchivedAt: Date,
+    legacyDsi: Schema.Types.Mixed,
   },
   {
     timestamps: true,

@@ -23,10 +23,9 @@ export function formatPaymentOrder(order: StoredPaymentOrder) {
 }
 
 export async function getPaymentOrders(businessId: Types.ObjectId, source: Source, purchaseId: string) {
-  const collection = Purchase.db.db!.collection('dsi_compras');
-  // Read the old format first so lookups remain consistent during the migration.
+  const collection = Purchase.db.db!.collection('purchases');
   const purchase = source === 'dsi' ? await collection.findOne(
-    { businessId, IdMovimiento: Number(purchaseId) },
+    { businessId, source: 'dsi', IdMovimiento: Number(purchaseId) },
     { projection: { imputaciones: 1, IdEntidad: 1, Numero: 1, comprobante: 1 } },
   ) : null;
   if (source === 'dsi' && !purchase) throw new AppError('Compra no encontrada', 404);
@@ -38,7 +37,7 @@ export async function getPaymentOrders(businessId: Types.ObjectId, source: Sourc
   const linked = links.filter(link => link.Tipo === 'P');
   if (!linked.length) return orders;
   const historical = await collection.find({
-    businessId, IdEntidad: purchase.IdEntidad, IdMovimiento: { $in: linked.map(link => link.IdImputacion) },
+    businessId, source: 'dsi', IdEntidad: purchase.IdEntidad, IdMovimiento: { $in: linked.map(link => link.IdImputacion) },
     Tipo: 'P',
   }).toArray();
   if (new Set(historical.map(item => item.IdMovimiento)).size !== new Set(linked.map(link => link.IdImputacion)).size) {
@@ -72,7 +71,7 @@ export async function createPaymentOrder(businessId: Types.ObjectId, source: Sou
     purchaseNumber = purchase.invoiceNumber || (purchase.purchaseNumber ? String(purchase.purchaseNumber).padStart(4, '0') : purchaseId);
     amount = purchase.total;
   } else {
-    const purchase = await Purchase.db.db!.collection('dsi_compras').findOne({ businessId, IdMovimiento: Number(purchaseId) });
+    const purchase = await Purchase.db.db!.collection('purchases').findOne({ businessId, source: 'dsi', IdMovimiento: Number(purchaseId) });
     if (!purchase) throw new AppError('Compra no encontrada', 404);
     if (purchase.Tipo !== 'F' || purchase.FechaBaja) throw new AppError('Solo se pueden generar órdenes para facturas vigentes', 400);
     const matchedSupplier = await Supplier.findOne({ businessId, dsiId: purchase.IdEntidad }).lean();
@@ -87,8 +86,8 @@ export async function createPaymentOrder(businessId: Types.ObjectId, source: Sou
   if (existing.length) return existing[0];
   if (!Number.isFinite(amount) || amount <= 0) throw new AppError('El importe de la compra debe ser mayor que cero', 400);
   // Continue the imported document numbering and any orders already generated locally.
-  const historical = await Purchase.db.db!.collection('dsi_compras').aggregate([
-    { $match: { businessId, Tipo: 'P' } },
+  const historical = await Purchase.db.db!.collection('purchases').aggregate([
+    { $match: { businessId, source: 'dsi', Tipo: 'P' } },
     { $project: { number: { $convert: { input: '$Numero', to: 'long', onError: 0, onNull: 0 } } } },
     { $group: { _id: null, max: { $max: '$number' } } },
   ]).toArray();

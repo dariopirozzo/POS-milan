@@ -6,7 +6,11 @@ export type CashRegisterCloseTrigger = 'manual' | 'scheduled';
 
 export interface ICashRegisterSession extends Document {
   businessId: Types.ObjectId;
-  openedByUserId: Types.ObjectId;
+  source?: 'milan' | 'dsi';
+  dsiId?: number;
+  operatorName?: string;
+  legacyDsi?: Record<string, unknown>;
+  openedByUserId?: Types.ObjectId;
   closedByUserId?: Types.ObjectId;
   closeTrigger?: CashRegisterCloseTrigger;
   status: CashRegisterStatus;
@@ -60,7 +64,11 @@ const supplierPaymentSchema = new Schema(
 const cashRegisterSessionSchema = new Schema<ICashRegisterSession>(
   {
     businessId: { type: Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
-    openedByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    source: { type: String, enum: ['milan', 'dsi'], default: 'milan', index: true },
+    dsiId: { type: Number, index: true },
+    operatorName: { type: String, trim: true },
+    legacyDsi: { type: Schema.Types.Mixed },
+    openedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     closedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     closeTrigger: { type: String, enum: ['manual', 'scheduled'], default: 'manual' },
     status: { type: String, enum: ['open', 'closed'], required: true, default: 'open' },

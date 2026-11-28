@@ -77,9 +77,9 @@ function buildCustomerPayload(input: CustomerInput, options?: { includeDefaults?
 async function getSourceProfiles(businessId: string, customers: ICustomer[]) {
   const ids = customers.flatMap(customer => customer.dsiId == null ? [] : [customer.dsiId]);
   if (!ids.length) return new Map<number, Record<string, unknown>>();
-  const docs = await Customer.db.db!.collection('dsi_clientes')
-    .find({ businessId: new Types.ObjectId(businessId), Id: { $in: ids } }).toArray();
-  return new Map(docs.map(doc => [Number(doc.Id), doc]));
+  const docs = await Customer.find({ businessId: new Types.ObjectId(businessId), dsiId: { $in: ids } })
+    .select('dsiId legacyDsi').lean();
+  return new Map(docs.map(doc => [Number(doc.dsiId), (doc.legacyDsi ?? {}) as Record<string, unknown>]));
 }
 
 async function getLegacyAccountSummaries(businessId: string, customerIds: number[]) {
@@ -91,8 +91,9 @@ async function getLegacyAccountSummaries(businessId: string, customerIds: number
   }>();
   const owner = new Types.ObjectId(businessId);
   const db = Customer.db.db!;
-  const sales = await db.collection('dsi_ventas').find({
+  const sales = await db.collection('sales').find({
     businessId: owner,
+    source: 'dsi',
     IdEntidad: { $in: customerIds },
     Tipo: 'F',
     FechaBaja: null,
@@ -101,14 +102,16 @@ async function getLegacyAccountSummaries(businessId: string, customerIds: number
   const receiptIds = links.filter(link => link.Tipo === 'P').map(link => link.IdImputacion);
   const creditIds = links.filter(link => link.Tipo === 'C').map(link => link.IdImputacion);
   const [activeReceipts, activeCredits] = await Promise.all([
-    db.collection('dsi_recibos').distinct('IdMovimiento', {
+    db.collection('receipts').distinct('IdMovimiento', {
       businessId: owner,
+      source: 'dsi',
       IdEntidad: { $in: customerIds },
       IdMovimiento: { $in: receiptIds },
       FechaBaja: null,
     }),
-    db.collection('dsi_ventas').distinct('IdMovimiento', {
+    db.collection('sales').distinct('IdMovimiento', {
       businessId: owner,
+      source: 'dsi',
       IdEntidad: { $in: customerIds },
       IdMovimiento: { $in: creditIds },
       Tipo: 'C',
@@ -164,8 +167,9 @@ export class CustomersService {
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
-        const movement = await db.collection('dsi_ventas').findOne({
+        const movement = await db.collection('sales').findOne({
           businessId: owner,
+          source: 'dsi',
           IdEntidad: customer.dsiId,
           IdMovimiento: input.movementId,
           Tipo: 'F',
@@ -195,14 +199,16 @@ export class CustomersService {
         const receiptIds = links.filter(link => link.Tipo === 'P').map(link => link.IdImputacion);
         const creditIds = links.filter(link => link.Tipo === 'C').map(link => link.IdImputacion);
         const [activeReceipts, activeCredits] = await Promise.all([
-          db.collection('dsi_recibos').distinct('IdMovimiento', {
+          db.collection('receipts').distinct('IdMovimiento', {
             businessId: owner,
+            source: 'dsi',
             IdEntidad: customer.dsiId,
             IdMovimiento: { $in: receiptIds },
             FechaBaja: null,
           }),
-          db.collection('dsi_ventas').distinct('IdMovimiento', {
+          db.collection('sales').distinct('IdMovimiento', {
             businessId: owner,
+            source: 'dsi',
             IdEntidad: customer.dsiId,
             IdMovimiento: { $in: creditIds },
             Tipo: 'C',
@@ -232,7 +238,7 @@ export class CustomersService {
           userId: new Types.ObjectId(userId),
           createdAt: new Date(),
         };
-        await db.collection('dsi_ventas').updateOne(
+        await db.collection('sales').updateOne(
           { _id: movement._id, businessId: owner },
           { $set: { milanAccountReceipts: [...milanReceipts, receipt] } },
           { session },
@@ -414,12 +420,11 @@ export class CustomersService {
     const customer = await Customer.findOne({ _id: customerId, businessId: owner }).select('dsiId').lean();
     if (!customer?.dsiId) throw new AppError('Ficha DSI no encontrada', 404);
     const db = Customer.db.db!;
-    const profile = await db.collection('dsi_clientes').findOne(
-      { businessId: owner, Id: customer.dsiId },
-      { projection: { _id: 0, businessId: 0, signature: 0 } },
-    );
+    const profile = (await Customer.findOne({ _id: customerId, businessId: owner }).select('legacyDsi').lean())?.legacyDsi ?? null;
     const filter = { businessId: owner, IdEntidad: customer.dsiId };
-    const history = db.collection('dsi_' + series);
+    const history = db.collection(series === 'ventas' ? 'sales' : 'receipts');
+    const sourceFilter = series === 'ventas' ? { source: 'dsi' } : { source: 'dsi' };
+    Object.assign(filter, sourceFilter);
     const [count, records] = await Promise.all([
       history.countDocuments(filter),
       history.find(
@@ -435,7 +440,7 @@ export class CustomersService {
     const links = items.flatMap(record => (record.imputaciones ?? []) as Array<{ Tipo: string; IdImputacion: number; Importe: number }>);
     const linkedIds = (type: string) => links.filter(link => link.Tipo === type).map(link => link.IdImputacion);
     const [receipts, credits] = await Promise.all([
-      db.collection('dsi_recibos').distinct('IdMovimiento', { ...filter, FechaBaja: null, IdMovimiento: { $in: linkedIds('P') } }),
+      db.collection('receipts').distinct('IdMovimiento', { ...filter, FechaBaja: null, IdMovimiento: { $in: linkedIds('P') } }),
       history.distinct('IdMovimiento', { ...filter, Tipo: 'C', FechaBaja: null, IdMovimiento: { $in: linkedIds('C') } }),
     ]);
     const receiptIds = new Set(receipts), creditIds = new Set(credits);

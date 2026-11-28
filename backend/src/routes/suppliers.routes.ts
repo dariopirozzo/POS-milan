@@ -53,8 +53,8 @@ router.get('/:id/purchases', validate(z.object({ body: empty, params: z.object({
   const [local, historical] = await Promise.all([
     Purchase.find({ businessId, $or: [{ supplierId: supplier._id }, { supplierId: { $exists: false }, supplier: supplier.name }] }).sort({ createdAt: -1 }).limit(limit).lean(),
     typeof supplier.dsiId === 'number'
-      ? Purchase.db.db!.collection('dsi_compras').find(
-          { businessId, IdEntidad: supplier.dsiId, Tipo: 'F' },
+      ? Purchase.db.db!.collection('purchases').find(
+          { businessId, source: 'dsi', IdEntidad: supplier.dsiId, Tipo: 'F' },
           { projection: { Fecha: 1, IdMovimiento: 1, comprobante: 1, Numero: 1, ImpTotal: 1, FechaBaja: 1, imputaciones: 1 } },
         ).sort({ Fecha: -1, IdMovimiento: -1 }).limit(limit).toArray()
       : [],

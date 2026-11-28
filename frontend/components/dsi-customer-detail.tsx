@@ -51,29 +51,6 @@ export function DsiCustomerHistory({ customer, onClose }: { customer: Customer; 
     }>(`/customers/${customer.id}/dsi?series=${series}${before === null ? "" : "&before=" + before}`, { signal }),
   });
   const next = query.data?.next;
-  const exportSheets = async () => {
-    const records: RecordDSI[] = [];
-    let cursor: number | null = null;
-    const seen = new Set<number>();
-    do {
-      const result: { items: RecordDSI[]; next: number | null } = await apiRequest(
-        `/customers/${customer.id}/dsi?series=${series}${cursor === null ? "" : "&before=" + cursor}`,
-      );
-      records.push(...result.items);
-      cursor = result.next;
-      if (cursor !== null && seen.has(cursor)) throw new Error("El historial cambió durante la exportación");
-      if (cursor !== null) seen.add(cursor);
-    } while (cursor !== null);
-    return [
-      excelFields("Ficha DSI", Object.fromEntries(Object.entries(sourceFields).map(([field, label]) => [label, query.data?.profile?.[field] ?? null]))),
-      excelTable(series === "ventas" ? "Ventas y créditos DSI" : "Recibos DSI", records, [
-        ["Número", r => String(r.Numero)], ["Fecha", r => excelDate(r.Fecha)], ["Comprobante", r => r.comprobante],
-        ["Estado", r => r.FechaBaja ? "Anulado" : "Vigente"], ["Signo", r => r.Signo], ["Importe", r => r.ImpTotal],
-        ["Cobrado", r => r.collected], ["Acreditado", r => r.credited], ["Diferencia", r => r.difference],
-      ]),
-    ];
-  };
-
   return (
     <div className="space-y-4">
         

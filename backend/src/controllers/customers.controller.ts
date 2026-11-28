@@ -192,8 +192,9 @@ export const getCustomerAccount = asyncHandler(async (req: Request, res: Respons
 
   const customer = await Customer.findOne({ _id: req.params.id, businessId }).select('dsiId').lean();
   const dsiSales = customer?.dsiId
-    ? await Sale.db.db!.collection('dsi_ventas').find({
+    ? await Sale.db.db!.collection('sales').find({
         businessId: new Types.ObjectId(businessId),
+        source: 'dsi',
         IdEntidad: customer.dsiId,
         Tipo: 'F',
         FechaBaja: null,
@@ -205,18 +206,20 @@ export const getCustomerAccount = asyncHandler(async (req: Request, res: Respons
   }>;
   const [activeDsiReceipts, activeDsiCredits] = customer?.dsiId && dsiSales.length
     ? await Promise.all([
-        Sale.db.db!.collection('dsi_recibos').find(
+        Sale.db.db!.collection('receipts').find(
           {
             businessId: new Types.ObjectId(businessId),
+            source: 'dsi',
             IdEntidad: customer.dsiId,
             IdMovimiento: { $in: allDsiLinks.filter(link => link.Tipo === 'P').map(link => link.IdImputacion) },
             FechaBaja: null,
           },
           { projection: { IdMovimiento: 1, Fecha: 1 } },
         ).toArray(),
-        Sale.db.db!.collection('dsi_ventas').find(
+        Sale.db.db!.collection('sales').find(
           {
             businessId: new Types.ObjectId(businessId),
+            source: 'dsi',
             IdEntidad: customer.dsiId,
             IdMovimiento: { $in: allDsiLinks.filter(link => link.Tipo === 'C').map(link => link.IdImputacion) },
             Tipo: 'C',

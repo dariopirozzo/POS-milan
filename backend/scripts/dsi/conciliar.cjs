@@ -2,6 +2,10 @@
 const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
 const { mongo: { MongoClient } } = require('mongoose');
+require('dotenv').config({ path: join(__dirname, '../../.env') });
+const mongoUri = process.env.MONGODB_URI;
+if (!mongoUri) throw Error('Configurá MONGODB_URI en backend/.env o en el entorno.');
+const databaseName = new URL(mongoUri).pathname.slice(1) || 'pos-milan';
 
 const modules = {
   proveedores: [
@@ -40,7 +44,7 @@ const modules = {
       bajas: [{ $cond: [{ $ifNull: ['$dsiArchivedAt', false] }, 1, 0] }, 'COUNT(FechaBaja)'],
       conDocumento: [{ $cond: [{ $ifNull: ['$documentNumber', false] }, 1, 0] }, "SUM(CASE WHEN NULLIF(LTRIM(RTRIM(CUIT)), '') IS NOT NULL OR NroDoc > 0 THEN 1 ELSE 0 END)"],
     }],
-    ['dsi_ventas', "Movimientos m JOIN Entidades e ON e.Id=m.IdEntidad WHERE e.Tipo='CL' AND m.TipoMov='V' AND m.Tipo IN ('F','C')", {
+    ['sales', "Movimientos m JOIN Entidades e ON e.Id=m.IdEntidad WHERE e.Tipo='CL' AND m.TipoMov='V' AND m.Tipo IN ('F','C')", {
       ventas: [{ $cond: [{ $eq: ['$Tipo', 'F'] }, 1, 0] }, "SUM(CASE WHEN m.Tipo='F' THEN 1 ELSE 0 END)"],
       creditos: [{ $cond: [{ $eq: ['$Tipo', 'C'] }, 1, 0] }, "SUM(CASE WHEN m.Tipo='C' THEN 1 ELSE 0 END)"],
     }],
@@ -55,7 +59,7 @@ const modules = {
     ['dsi_cajas', 'Turnos', { turnos: [1, 'COUNT(*)'], abiertos: [{ $cond: [{ $ifNull: ['$Cierre', false] }, 0, 1] }, 'SUM(CASE WHEN Cierre IS NULL THEN 1 ELSE 0 END)'], aperturas: ['$AperturaCaja', 'SUM(AperturaCaja)'], cierres: ['$CierreCaja', 'SUM(CierreCaja)'] }],
   ],
   ventas: [
-    ['dsi_ventas', "Movimientos WHERE TipoMov='V' AND Tipo IN ('F','C')", {
+    ['sales', "Movimientos WHERE TipoMov='V' AND Tipo IN ('F','C')", {
       comprobantes: [1, 'COUNT(*)'],
       bajas: [{ $cond: [{ $ifNull: ['$FechaBaja', false] }, 1, 0] }, 'COUNT(FechaBaja)'],
       netoVigente: [{ $cond: [{ $ifNull: ['$FechaBaja', false] }, 0, { $multiply: ['$Signo', '$ImpTotal'] }] }, 'SUM(CASE WHEN FechaBaja IS NULL THEN Signo*ImpTotal ELSE 0 END)'],
@@ -73,10 +77,10 @@ const modules = {
 async function main() {
   const [stage, target] = process.argv.slice(2);
   if (!Object.hasOwn(modules, stage) || !['--ensayo', '--destino'].includes(target)) throw Error('Uso: npm run dsi:conciliar -- productos|cajas|ventas|clientes|proveedores|compras --ensayo|--destino');
-  const client = new MongoClient('mongodb://127.0.0.1:27028/?replicaSet=milanLocal');
+  const client = new MongoClient(mongoUri);
   try {
     await client.connect();
-    const live = client.db('milan-db');
+    const live = client.db(databaseName);
     const business = await live.collection('businesses').findOne({}, { projection: { _id: 1 } });
     const db = target === '--ensayo' ? client.db('milan-dsi-ensayo') : live;
     for (const [name, source, fields] of modules[stage]) {
@@ -89,12 +93,13 @@ async function main() {
       const query = 'SET NOCOUNT ON; SELECT ' + select.join(',') + ' FROM ' + source + ' FOR JSON PATH,WITHOUT_ARRAY_WRAPPER;\n';
       const expected = JSON.parse(execFileSync(join(__dirname, 'sql.sh'), { input: query, encoding: 'utf8' }));
       const match = { businessId: business._id };
+      if (name === 'sales') match.source = 'dsi';
       if (name === 'paymentorders') {
         match.source = 'dsi';
         match.dsiMovementId = { $exists: true };
       }
       if (name === 'products' || name === 'customers' || name === 'suppliers') match.dsiId = { $exists: true };
-      if (stage === 'clientes' && (name === 'dsi_ventas' || name === 'dsi_recibos')) {
+      if (stage === 'clientes' && (name === 'sales' || name === 'dsi_recibos')) {
         match.IdEntidad = { $in: await db.collection('dsi_clientes').distinct('Id', { businessId: business._id }) };
       }
       const [actual] = await db.collection(name).aggregate([{ $match: match }, { $group: group }]).toArray();

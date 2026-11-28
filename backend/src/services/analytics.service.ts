@@ -43,13 +43,13 @@ export class AnalyticsService {
   async getSalesInsightsByRange(businessId: string, fromDate: string, toDate: string) {
     const { start, end } = salesHistoryRange(fromDate, toDate);
     const businessObjectId = toObjectId(businessId);
-    const historical = { businessId: businessObjectId, FechaBaja: null, Fecha: { $gte: fromDate, $lte: toDate } };
+    const historical = { businessId: businessObjectId, source: 'dsi', FechaBaja: null, Fecha: { $gte: fromDate, $lte: toDate } };
 
     const [salesSummary, topProductRows] = await Promise.all([
       Sale.aggregate([
-        { $match: { businessId: businessObjectId, $or: completedSaleStatusMatch, createdAt: { $gte: start, $lte: end } } },
+        { $match: { businessId: businessObjectId, source: { $ne: 'dsi' }, $or: completedSaleStatusMatch, createdAt: { $gte: start, $lte: end } } },
         { $project: { revenue: '$total', count: { $literal: 1 } } },
-        { $unionWith: { coll: 'dsi_ventas', pipeline: [
+        { $unionWith: { coll: 'sales', pipeline: [
           { $match: historical },
           { $project: { revenue: { $multiply: ['$Signo', '$ImpTotal'] }, count: { $cond: [{ $eq: ['$Tipo', 'F'] }, 1, 0] } } },
         ] } },
@@ -66,7 +66,7 @@ export class AnalyticsService {
         { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'product' } },
         { $project: { code: { $cond: [{ $gt: [{ $ifNull: [{ $first: '$product.barcode' }, ''] }, ''] }, { $first: '$product.barcode' }, { $toString: '$_id' }] }, quantity: 1, revenue: 1,
           name: { $ifNull: [{ $first: '$product.name' }, '$name'] } } },
-        { $unionWith: { coll: 'dsi_ventas', pipeline: [
+        { $unionWith: { coll: 'sales', pipeline: [
           { $match: { ...historical, Tipo: 'F' } },
           { $unwind: '$detalle' },
           { $group: {
@@ -84,7 +84,7 @@ export class AnalyticsService {
 
     const top = topProductRows[0];
     const archived = top && !top.name
-      ? await Sale.db.db!.collection('dsi_productos').findOne({ businessId: businessObjectId, CodArticulo: top._id }, { projection: { Descripcion: 1 } })
+      ? await Sale.db.db!.collection('products').findOne({ businessId: businessObjectId, dsiId: Number(top._id) }, { projection: { name: 1 } })
       : null;
     return {
       from: fromDate,
@@ -92,7 +92,7 @@ export class AnalyticsService {
       salesCount: Number(salesSummary[0]?.salesCount ?? 0),
       totalSales: round(Number(salesSummary[0]?.totalSales ?? 0)),
       topProduct: top ? {
-        productId: String(top._id), name: top.name || archived?.Descripcion || String(top._id),
+        productId: String(top._id), name: top.name || archived?.name || String(top._id),
         quantitySold: Number(top.quantitySold), totalRevenue: round(Number(top.totalRevenue)),
       } : null,
     };
@@ -120,7 +120,7 @@ export class AnalyticsService {
               date: '$createdAt',
             },
           },
-          total: { $sum: '$total' },
+          total: { $sum: { $cond: [{ $eq: ['$source', 'dsi'] }, { $multiply: ['$total', '$Signo'] }, '$total'] } },
         },
       },
       { $sort: { _id: 1 } },
@@ -271,7 +271,7 @@ export class AnalyticsService {
       {
         $group: {
           _id: null,
-          total: { $sum: '$total' },
+          total: { $sum: { $cond: [{ $eq: ['$source', 'dsi'] }, { $multiply: ['$total', '$Signo'] }, '$total'] } },
           count: { $sum: 1 },
         },
       },
@@ -388,7 +388,7 @@ export class AnalyticsService {
               date: '$createdAt',
             },
           },
-          total: { $sum: '$total' },
+          total: { $sum: { $cond: [{ $eq: ['$source', 'dsi'] }, { $multiply: ['$total', '$Signo'] }, '$total'] } },
         },
       },
       { $sort: { _id: 1 } },

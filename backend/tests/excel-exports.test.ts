@@ -69,15 +69,16 @@ test('Exportaciones autenticadas incluyen todas las ventas y cajas DSI del perí
     ],
   };
   await mongoose.connection
-    .collection('dsi_ventas')
+        .collection('sales')
     .insertMany([
       ...Array.from({ length: 30 }, (_, i) => ({
         ...sale,
         businessId,
+          source: 'dsi',
         IdMovimiento: i + 1,
       })),
-      { ...sale, businessId: otherBusiness, IdMovimiento: 999 },
-      { ...sale, businessId, IdMovimiento: 998, Fecha: '2026-10-01' },
+      { ...sale, businessId: otherBusiness, source: 'dsi', IdMovimiento: 999 },
+      { ...sale, businessId, source: 'dsi', IdMovimiento: 998, Fecha: '2026-10-01' },
     ]);
   await mongoose.connection.collection('dsi_cajas').insertMany(
     Array.from({ length: 20 }, (_, i) => ({

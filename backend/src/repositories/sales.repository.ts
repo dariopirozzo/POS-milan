@@ -89,6 +89,7 @@ export class SalesRepository {
       {
         $match: {
           businessId: new Types.ObjectId(businessId),
+          source: { $ne: 'dsi' },
           ...(ids ? { _id: { $in: ids } } : {}),
         },
       },
@@ -134,7 +135,7 @@ export class SalesRepository {
   }
 
   async getSaleDocument(businessId: string, saleId: string, session?: ClientSession | null) {
-    const query = Sale.findOne({ _id: saleId, businessId });
+    const query = Sale.findOne({ _id: saleId, businessId, source: { $ne: 'dsi' } });
 
     if (session) {
       query.session(session);
@@ -164,6 +165,7 @@ export class SalesRepository {
       {
         _id: saleId,
         businessId,
+        source: { $ne: 'dsi' },
         ...(data.billingStatus === 'pending' ? { billingStatus: { $ne: 'billed' } } : {}),
       },
       {
@@ -204,6 +206,7 @@ export class SalesRepository {
       {
         $match: {
           businessId: new Types.ObjectId(businessId),
+          source: { $ne: 'dsi' },
           $or: [{ status: 'completed' }, { status: { $exists: false } }],
           createdAt: { $gte: from, $lte: to },
         },

@@ -1,8 +1,12 @@
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { mongo: { MongoClient } } = require('mongoose');
+require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+const mongoUri = process.env.MONGODB_URI;
+if (!mongoUri) throw Error('Configurá MONGODB_URI en backend/.env o en el entorno.');
+const databaseName = new URL(mongoUri).pathname.slice(1) || 'pos-milan';
 
-// Run from any directory. Defaults to a preview, --aplicar writes to local milan-db.
+// Run from any directory. Defaults to a preview; --aplicar writes to the configured Mongo database.
 async function main() {
   const sql = "SET NOCOUNT ON; SELECT Id,Codigo,Descripcion,FechaBaja FROM TablasDetalle WHERE Tabla='RUBROS' FOR JSON PATH;\n";
   const output = execFileSync('sh', [path.join(__dirname, 'sql.sh')], { input: sql, encoding: 'utf8' });
@@ -10,9 +14,14 @@ async function main() {
   if (!categories.length || !categories.some(row => row.Descripcion.trim() === 'SIN RUBRO')) {
     throw Error('El catálogo de rubros cambió. Revisar antes de migrar.');
   }
-  const client = await MongoClient.connect('mongodb://127.0.0.1:27028/?replicaSet=milanLocal');
+  const client = await MongoClient.connect(mongoUri);
   try {
-    const db = client.db('milan-db');
+    const db = client.db(databaseName);
+    if (process.argv.includes('--validar')) {
+      if (!categories.length) throw Error('No se encontraron categorías DSI.');
+      console.log(JSON.stringify({ categories: categories.length, mode: 'validado' }));
+      return;
+    }
     const businesses = await db.collection('businesses').find({}).toArray();
     if (businesses.length !== 1) throw Error('Se esperaba un único negocio');
     const businessId = businesses[0]._id;

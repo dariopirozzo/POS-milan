@@ -161,8 +161,8 @@ export class NotificationsService {
         .select('_id title body severity category actionLabel actionPath createdAt updatedAt'),
       Purchase.find({ businessId: businessObjectId, createdAt: { $lte: overdueBefore } })
         .sort({ createdAt: -1 }).limit(safeLimit * 10).select('_id supplier invoiceNumber purchaseNumber createdAt'),
-      Purchase.db.db!.collection('dsi_compras').find({
-        businessId: businessObjectId,
+      Purchase.collection.find({
+        businessId: businessObjectId, source: 'dsi',
         Tipo: 'F',
         Fecha: { $lte: overdueBefore.toISOString() },
         $or: [{ FechaBaja: { $exists: false } }, { FechaBaja: null }, { FechaBaja: '' }],
@@ -392,7 +392,7 @@ export class NotificationsService {
           const purchase = await Purchase.findOne({ _id: purchaseId, businessId: toObjectId(businessId), createdAt: { $lte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) } }).select('createdAt');
           sourceUpdatedAt = purchase?.createdAt ?? null;
         } else if (source === 'dsi') {
-          const purchase = await Purchase.db.db!.collection('dsi_compras').findOne({ businessId: toObjectId(businessId), Tipo: 'F', IdMovimiento: Number(purchaseId) }, { projection: { Fecha: 1 } });
+          const purchase = await Purchase.collection.findOne({ businessId: toObjectId(businessId), source: 'dsi', Tipo: 'F', IdMovimiento: Number(purchaseId) }, { projection: { Fecha: 1 } });
           const date = purchase?.Fecha ? new Date(purchase.Fecha) : null;
           if (date && date <= new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)) sourceUpdatedAt = date;
         }

@@ -47,13 +47,13 @@ async function resolveLegacyReferences(businessId: Types.ObjectId, sales: Legacy
   const receiptIds = sales.flatMap(sale => (sale.imputaciones ?? []).filter(link => link.Tipo === 'P').map(link => link.IdImputacion));
   const entityIds = sales.map(sale => sale.IdEntidad).filter(id => id > 0);
   const [entities, receipts] = await Promise.all([
-    db().collection('dsi_clientes').find({ businessId, Id: { $in: entityIds } }, { projection: { Id: 1, Nombre: 1 } }).toArray(),
-    db().collection('dsi_recibos').find({ businessId, IdMovimiento: { $in: receiptIds } }, {
+    db().collection('customers').find({ businessId, dsiId: { $in: entityIds } }, { projection: { dsiId: 1, 'legacyDsi.Nombre': 1 } }).toArray(),
+    db().collection('receipts').find({ businessId, source: 'dsi', IdMovimiento: { $in: receiptIds } }, {
       projection: { IdMovimiento: 1, Numero: 1, FechaBaja: 1, Fecha: 1, pagos: 1 },
     }).toArray(),
   ]);
   return {
-    names: new Map(entities.map(entity => [Number(entity.Id), String(entity.Nombre)])),
+    names: new Map(entities.map(entity => [Number(entity.dsiId), String(entity.legacyDsi?.Nombre ?? '')])),
     receipts: new Map(receipts.map(receipt => [Number(receipt.IdMovimiento), receipt])),
   };
 }
@@ -101,33 +101,36 @@ export const salesHistoryService = {
   async list(business: string, from: string, to: string, page: number, limit: number) {
     const owner = new Types.ObjectId(business);
     const { start, end } = salesHistoryRange(from, to);
-    const native = { businessId: owner, status: { $ne: 'cancelled' }, createdAt: { $gte: start, $lte: end } };
-    const legacy = { businessId: owner, Fecha: { $gte: from, $lte: to } };
+    const native = { businessId: owner, source: { $ne: 'dsi' }, status: { $ne: 'cancelled' }, createdAt: { $gte: start, $lte: end } };
+    const legacy = { businessId: owner, source: 'dsi', Fecha: { $gte: from, $lte: to } };
     const skip = (page - 1) * limit;
     const prefix = skip + limit;
     const [keys, nativeCount, legacyCount] = await Promise.all([
       Sale.aggregate([
-        { $match: native },
-        { $sort: { createdAt: -1, _id: -1 } },
-        { $limit: prefix },
-        { $project: { order: { $dateToString: { date: '$createdAt', timezone: timeZone } }, migrated: { $literal: false } } },
-        { $unionWith: { coll: 'dsi_ventas', pipeline: [
-          { $match: legacy },
-          { $project: { order: { $concat: ['$Fecha', { $substrBytes: [{ $ifNull: ['$FechaAlta', '0000-00-00T00:00:00'] }, 10, 9] }, '.000'] }, migrated: { $literal: true } } },
-          { $sort: { order: -1, _id: -1 } },
-          { $limit: prefix },
+        { $match: { businessId: owner, $or: [
+          { source: 'dsi', Fecha: { $gte: from, $lte: to } },
+          { source: { $ne: 'dsi' }, status: { $ne: 'cancelled' }, createdAt: { $gte: start, $lte: end } },
         ] } },
+        { $project: {
+          order: { $cond: [
+            { $eq: ['$source', 'dsi'] },
+            { $concat: ['$Fecha', { $substrBytes: [{ $ifNull: ['$FechaAlta', '0000-00-00T00:00:00'] }, 10, 9] }, '.000'] },
+            { $dateToString: { date: '$createdAt', timezone: timeZone } },
+          ] },
+          migrated: { $eq: ['$source', 'dsi'] },
+        } },
         { $sort: { order: -1, _id: -1 } },
+        { $limit: prefix },
         { $skip: skip },
         { $limit: limit },
       ]),
       Sale.countDocuments(native),
-      db().collection('dsi_ventas').countDocuments(legacy),
+      db().collection('sales').countDocuments(legacy),
     ]);
 
     const [currentRows, importedRows] = await Promise.all([
       salesService.listSales(business, limit, keys.filter(key => !key.migrated).map(key => key._id)),
-      db().collection<LegacySale>('dsi_ventas').find({ businessId: owner, _id: { $in: keys.filter(key => key.migrated).map(key => key._id) } }).toArray(),
+      db().collection<LegacySale>('sales').find({ businessId: owner, source: 'dsi', _id: { $in: keys.filter(key => key.migrated).map(key => key._id) } }).toArray(),
     ]);
     const refs = await resolveLegacyReferences(owner, importedRows);
     const currentMap = new Map(currentRows.map(row => [row.id, row]));
@@ -138,16 +141,16 @@ export const salesHistoryService = {
 
   async getLegacy(business: string, id: number) {
     const businessId = new Types.ObjectId(business);
-    const raw = await db().collection<LegacySale>('dsi_ventas').findOne({ businessId, IdMovimiento: id });
+    const raw = await db().collection<LegacySale>('sales').findOne({ businessId, source: 'dsi', IdMovimiento: id });
     if (!raw) throw new AppError('Comprobante no encontrado', 404);
     const lines = raw.detalle ?? [];
     const [refs, products] = await Promise.all([
       resolveLegacyReferences(businessId, [raw]),
-      db().collection('dsi_productos').find({ businessId, CodArticulo: { $in: lines.map(line => line.CodArticulo) } }, {
-        projection: { CodArticulo: 1, Descripcion: 1 },
+      db().collection('products').find({ businessId, dsiId: { $in: lines.map(line => Number(line.CodArticulo)).filter(Number.isFinite) } }, {
+        projection: { dsiId: 1, name: 1 },
       }).toArray(),
     ]);
-    const names = new Map(products.map(row => [String(row.CodArticulo), String(row.Descripcion)]));
+    const names = new Map(products.map(row => [String(row.dsiId), String(row.name)]));
     return {
       ...mapLegacySale(raw, refs),
       items: lines.map(line => ({

@@ -10,6 +10,7 @@ export interface ISupplier extends Document {
   notes?: string;
   inactive: boolean;
   dsiId?: number;
+  legacyDsi?: Record<string, unknown>;
 }
 
 const supplierSchema = new Schema<ISupplier>({
@@ -22,6 +23,7 @@ const supplierSchema = new Schema<ISupplier>({
   notes: { type: String, trim: true },
   inactive: { type: Boolean, default: false },
   dsiId: Number,
+  legacyDsi: Schema.Types.Mixed,
 }, { timestamps: true });
 
 supplierSchema.index({ businessId: 1, name: 1 });

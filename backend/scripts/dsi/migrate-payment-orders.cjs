@@ -1,13 +1,18 @@
 const { createHash } = require('node:crypto');
+const path = require('node:path');
 const { mongo: { MongoClient } } = require('mongoose');
+require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+const mongoUri = process.env.MONGODB_URI;
+if (!mongoUri) throw Error('Configurá MONGODB_URI en backend/.env o en el entorno.');
+const databaseName = new URL(mongoUri).pathname.slice(1) || 'pos-milan';
 
 async function migratePaymentOrders(client, db, businessId, { dryRun = false } = {}) {
-  const purchases = db.collection('dsi_compras');
+  const purchases = db.collection('purchases');
   const orders = db.collection('paymentorders');
   const session = client.startSession();
   try {
     return await session.withTransaction(async () => {
-      const rows = await purchases.find({ businessId }, {
+      const rows = await purchases.find({ businessId, source: 'dsi' }, {
         session,
         projection: { IdMovimiento: 1, IdEntidad: 1, Tipo: 1, Fecha: 1, FechaBaja: 1, Numero: 1, comprobante: 1, imputaciones: 1 },
       }).toArray();
@@ -64,7 +69,7 @@ async function migratePaymentOrders(client, db, businessId, { dryRun = false } =
         }
         if (cleanup.length) {
           const result = await purchases.updateMany(
-            { businessId, _id: { $in: cleanup } }, { $unset: { imputaciones: '' } }, { session },
+            { businessId, source: 'dsi', _id: { $in: cleanup } }, { $unset: { imputaciones: '' } }, { session },
           );
           if (result.modifiedCount !== cleanup.length) throw Error('No se pudieron limpiar todas las imputaciones');
         }
@@ -82,11 +87,11 @@ if (require.main === module) {
   const [mode] = process.argv.slice(2);
   async function main() {
     if (!['--validar', '--aplicar'].includes(mode)) throw Error('Uso: node scripts/dsi/migrate-payment-orders.cjs --validar|--aplicar');
-    const client = new MongoClient('mongodb://127.0.0.1:27028/?replicaSet=milanLocal', { serverSelectionTimeoutMS: 5000 });
+    const client = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 10000 });
     try {
       await client.connect();
-      const db = client.db('milan-db');
-      for (const businessId of await db.collection('dsi_compras').distinct('businessId')) {
+      const db = client.db(databaseName);
+      for (const businessId of await db.collection('purchases').distinct('businessId', { source: 'dsi' })) {
         console.log(await migratePaymentOrders(client, db, businessId, { dryRun: mode === '--validar' }));
       }
     } finally {
