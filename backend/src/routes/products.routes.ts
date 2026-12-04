@@ -6,6 +6,8 @@ import {
   deleteProduct,
   getProducts,
   getProductCategories,
+  previewProductPriceUpdate,
+  applyProductPriceUpdate,
   createProductCategory,
   updateProductCategory,
   updateProduct,
@@ -17,6 +19,28 @@ import { validate } from '../middlewares/validate.middleware';
 const router = Router();
 
 const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/);
+
+const priceUpdatePercentage = z.number().finite().min(-100).refine((value) => value !== 0);
+const uniqueIds = (ids: string[]) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
+const priceUpdatePreviewSchema = z.object({
+  body: z.object({
+    percentage: priceUpdatePercentage,
+    productIds: z.array(objectIdSchema).min(1).refine(uniqueIds),
+  }),
+  params: z.object({}),
+  query: z.object({}),
+});
+const priceUpdateApplySchema = z.object({
+  body: z.object({
+    percentage: priceUpdatePercentage,
+    products: z.array(z.object({
+      productId: objectIdSchema,
+      currentPrice: z.number().finite().min(0),
+    })).min(1).refine((products) => uniqueIds(products.map(({ productId }) => productId))),
+  }),
+  params: z.object({}),
+  query: z.object({}),
+});
 
 const listProductsSchema = z.object({
   body: z.object({}),
@@ -91,6 +115,8 @@ const productIdParamsSchema = z.object({
 router.use(authMiddleware);
 
 router.post('/generate-barcode', allocateProductBarcode);
+router.post('/price-updates/preview', validate(priceUpdatePreviewSchema), previewProductPriceUpdate);
+router.post('/price-updates/apply', validate(priceUpdateApplySchema), applyProductPriceUpdate);
 router.get('/categories', getProductCategories);
 router.post('/categories', validate(z.object({
   body: z.object({ name: z.string().trim().min(1).max(100) }),

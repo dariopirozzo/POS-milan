@@ -42,6 +42,18 @@ export const updateProduct = asyncHandler(async (req: Request, res: Response) =>
   res.status(200).json(product);
 });
 
+export const previewProductPriceUpdate = asyncHandler(async (req: Request, res: Response) => {
+  const { productIds, percentage } = req.body;
+  const preview = await productsService.previewPriceUpdate(assertUserBusiness(req), productIds, percentage);
+  res.status(200).json(preview);
+});
+
+export const applyProductPriceUpdate = asyncHandler(async (req: Request, res: Response) => {
+  const { products, percentage } = req.body;
+  const result = await productsService.applyPriceUpdate(assertUserBusiness(req), products, percentage);
+  res.status(200).json(result);
+});
+
 export const deleteProduct = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
   const result = await productsService.deleteProduct(businessId, req.params.id);

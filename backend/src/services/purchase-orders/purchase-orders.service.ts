@@ -223,7 +223,8 @@ export function buildEdits(parsed: Parsed, draft: IPurchaseOrderDraft) {
   for (const field of parsed.order.headerFields) {
     const value = headerValue(parsed, draft, field.id);
     if (value === field.value) continue;
-    add(field.sheet, field.cell, value ? { kind: 'text', value } : { kind: 'clear' });
+    const text = field.prefix ? (value ? `${field.prefix} ${value}` : field.prefix) : value;
+    add(field.sheet, field.cell, text ? { kind: 'text', value: text } : { kind: 'clear' });
   }
   return bySheet;
 }

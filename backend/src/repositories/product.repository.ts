@@ -87,6 +87,26 @@ export class ProductRepository {
     }).session(session || null);
   }
 
+  async findPricesByIds(businessId: string, productIds: string[], session?: ClientSession) {
+    return Product.find({ businessId, _id: { $in: productIds } })
+      .select('name cost price profitPercentage')
+      .session(session ?? null)
+      .lean();
+  }
+
+  async updatePrices(
+    businessId: string,
+    changes: { productId: string; price: number; profitPercentage: number }[],
+    session: ClientSession,
+  ) {
+    return Product.bulkWrite(changes.map(({ productId, price, profitPercentage }) => ({
+      updateOne: {
+        filter: { _id: productId, businessId },
+        update: { $set: { price, profitPercentage } },
+      },
+    })), { session });
+  }
+
   async findByAnyBarcode(businessId: string, codes: string[], excludeId?: string, session?: ClientSession) {
     return Product.findOne({
       businessId,

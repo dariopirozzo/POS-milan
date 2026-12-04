@@ -9,7 +9,7 @@ import { Purchase } from '../src/models/Purchase';
 import { StockMovement } from '../src/models/StockMovement';
 import { openWorkbook } from '../src/services/purchase-orders/xlsx';
 import { generateToken } from '../src/utils/jwt';
-import { biobellusFixture, buildXlsx, docFixture, ehmFixture, llFixture } from './helpers/xlsx-fixture';
+import { biobellusFixture, buildXlsx, cannonNpFixture, docFixture, ehmFixture, llFixture } from './helpers/xlsx-fixture';
 
 type Row = { id: string; sheetName: string; cell: string; code: string; name: string; price: number | null; priceStatus: string; quantity: number | null; unexpected?: string; block: string; unit: string; offerPrice?: number; notice?: string; unitsPerPack?: number };
 
@@ -54,7 +54,7 @@ test('pedidos: plantillas, edición y descarga fiel sin tocar catálogo ni stock
   const businessId = new Types.ObjectId();
   const api = call(tokenFor(businessId));
   const other = call(tokenFor(new Types.ObjectId()));
-  const product = await Product.create({ businessId, name: 'Detergente', barcode: '02202', cost: 5, price: 10, stock: 7 });
+  const product = await Product.create({ businessId, name: 'Detergente', barcode: '02202', cost: 5, price: 10, profitPercentage: 100, stock: 7 });
 
   // DOC: artículos después de la fila 3719, títulos sin precio y cantidades previas.
   const docBuffer = await docFixture();
@@ -186,6 +186,49 @@ test('pedidos: plantillas, edición y descarga fiel sin tocar catálogo ni stock
   assert.equal((await cellValue(llFile, 0, 'G65'))?.hasFormula, true);
   const llXml = await (await JSZip.loadAsync(llFile)).file('xl/worksheets/sheet1.xml')!.async('string');
   assert.match(llXml, /<c r="G64" s="1" t="e"><f>B64\*D64<\/f><v>#VALUE!<\/v><\/c>/);
+
+  const cannonBuffer = await cannonNpFixture();
+  const cannon = await api('/purchase-orders', { method: 'POST', raw: cannonBuffer, fileName: 'Pedido.XLSX' });
+  assert.equal(cannon.status, 201);
+  assert.equal(cannon.body.template.id, 'cannon-np');
+  assert.deepEqual(cannon.body.sheets, [{ index: 1, name: 'NP', rows: 5 }]);
+  const cannonRows: Row[] = cannon.body.rows;
+  assert.deepEqual(cannonRows.map(row => row.id), ['1!B6', '1!D6', '1!F6', '1!H6', '1!B10']);
+  assert.equal(cannonRows[0].code, '0001/2');
+  assert.equal(cannonRows[2].name, 'Familia Tres · EDC x 250 x 6');
+  assert.equal(cannonRows[4].block, 'Premium · Familia Premium');
+  assert.equal(cannonRows[4].price, null);
+  assert.equal(cannon.body.headerFields.length, 13);
+  assert.equal(cannon.body.headerFields.find((field: { id: string }) => field.id === 'branch').value, '02');
+  const cannonPath = `/purchase-orders/${cannon.body.id}`;
+  assert.equal((await api(`${cannonPath}/baseline`, { method: 'POST', body: { mode: 'empty' } })).status, 200);
+  assert.equal((await api(`${cannonPath}/quantities`, { method: 'PATCH', body: {
+    items: cannonRows.slice(0, 4).map((row, index) => ({ rowId: row.id, quantity: index + 1 })),
+  } })).status, 200);
+  assert.equal((await api(`${cannonPath}/header`, { method: 'PATCH', body: { fields: [
+    { id: 'company', value: 'Milan & Co.' }, { id: 'branch', value: '' },
+    { id: 'area', value: 'Capital' }, { id: 'payment', value: 'Transferencia' },
+    { id: 'observations', value: 'Entregar a la tarde' },
+  ] } })).status, 200);
+  const cannonDownload = await api(`${cannonPath}/download`);
+  assert.equal(cannonDownload.status, 200);
+  const cannonFile = cannonDownload.body as Buffer;
+  const downloaded = await openWorkbook(cannonFile);
+  assert.equal(downloaded.sheets[0].hidden, true);
+  assert.deepEqual(['B', 'D', 'F', 'H'].map(col => downloaded.sheets[1].number(6, col)), [1, 2, 3, 4]);
+  assert.equal(downloaded.sheets[1].number(10, 'B'), null);
+  assert.equal(downloaded.sheets[1].text(1, 'D'), 'Milan & Co.');
+  assert.equal(downloaded.sheets[1].text(1, 'H'), 'SUC');
+  assert.equal(downloaded.sheets[1].text(1, 'E'), 'ZONA: Capital');
+  assert.equal(downloaded.sheets[1].text(13, 'E'), 'Transferencia');
+  assert.equal(downloaded.sheets[1].text(14, 'A'), 'OBSERVACIONES: Entregar a la tarde');
+  assert.equal(downloaded.sheets[1].cell(7, 'H')?.hasFormula, true);
+  assert.equal(downloaded.sheets[1].isMergedFollower(15, 'F'), true);
+  assert.equal(await (await JSZip.loadAsync(cannonFile)).file('xl/worksheets/sheet1.xml')!.async('string'),
+    await (await JSZip.loadAsync(cannonBuffer)).file('xl/worksheets/sheet1.xml')!.async('string'));
+  const cannonReimported = await api('/purchase-orders', { method: 'POST', raw: cannonFile });
+  assert.equal(cannonReimported.status, 201);
+  assert.equal(cannonReimported.body.headerFields.find((field: { id: string }) => field.id === 'observations').value, 'Entregar a la tarde');
 
   // Formato desconocido o incompleto: nunca se arma un pedido que parezca completo.
   const unknown = await api('/purchase-orders', { method: 'POST', raw: await buildXlsx([{ name: 'X', rows: { 1: { A: 'hola', B: 'mundo' } } }]), fileName: 'x.xlsx' });

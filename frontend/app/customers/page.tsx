@@ -59,7 +59,7 @@ import {
   useUpdateCustomer,
 } from "@/lib/hooks/use-customers";
 import { useProducts } from "@/lib/hooks/use-products";
-import { matchesBarcode } from "@/lib/api/products";
+import { isSaphirusProduct, matchesBarcode } from "@/lib/api/products";
 import { useCreateSale, useRetrySaleBilling, useSales } from "@/lib/hooks/use-sales";
 import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { apiRequest } from "@/lib/api/client";
@@ -208,11 +208,6 @@ function productMatchesSearch(product: Product, search: string) {
 
   return matchesBarcode(product, needle) || [product.name, product.category ?? "", product.supplier ?? ""]
     .join(" ").toLowerCase().includes(needle);
-}
-
-function isSaphirusProduct(product: Product) {
-  return [product.supplier, product.name, product.category]
-    .some((value) => value?.toLocaleLowerCase("es").includes("saphirus"));
 }
 
 function customerToForm(customer: Customer): CustomerFormState {

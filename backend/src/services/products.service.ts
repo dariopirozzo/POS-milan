@@ -43,6 +43,29 @@ interface UpdateProductInput {
   vatTreatment?: VatTreatment | null;
 }
 
+interface PriceUpdateProduct {
+  productId: string;
+  currentPrice: number;
+}
+
+function adjustUnitPrice(price: number, percentage: number) {
+  const cents = price * (100 + percentage);
+  // Compensate for floating-point error at half-cent boundaries.
+  const rounded = Math.round(cents + cents * Number.EPSILON) / 100;
+  if (!Number.isFinite(rounded)) throw new AppError('El precio de venta es inválido', 400);
+  return rounded;
+}
+
+function calculateProfitPercentage(price: number, cost: number) {
+  return Math.round(((price - cost) / cost) * 100);
+}
+
+function validateProfitPercentage(percentage: number) {
+  if (!Number.isInteger(percentage) || percentage < -100) {
+    throw new AppError('El porcentaje de ganancia debe ser un entero mayor o igual a -100', 400);
+  }
+}
+
 async function normalizeAndValidateBarcodes(
   businessId: string,
   input: Pick<CreateProductInput, 'barcode' | 'alternateBarcodes'>,
@@ -100,8 +123,8 @@ export class ProductsService {
   }
 
   async createProduct(businessId: string, input: CreateProductInput) {
-    const profitPercentage = input.profitPercentage ?? (input.cost > 0 ? Math.round(((input.price - input.cost) / input.cost) * 100) : 0);
-    if (!Number.isInteger(profitPercentage) || profitPercentage < -100) throw new AppError('El porcentaje de ganancia debe ser un entero mayor o igual a -100', 400);
+    const profitPercentage = input.profitPercentage ?? (input.cost > 0 ? calculateProfitPercentage(input.price, input.cost) : 0);
+    validateProfitPercentage(profitPercentage);
     const price = input.profitPercentage === undefined
       ? input.price
       : Number((input.cost * (1 + profitPercentage / 100)).toFixed(2));
@@ -124,6 +147,51 @@ export class ProductsService {
     });
   }
 
+  async previewPriceUpdate(businessId: string, productIds: string[], percentage: number) {
+    const products = await productRepository.findPricesByIds(businessId, productIds);
+    if (products.length !== productIds.length) {
+      throw new AppError('Algún producto ya no está disponible. Volvé a seleccionarlos.', 409);
+    }
+    const productsById = new Map(products.map((product) => [product._id.toString(), product]));
+    return productIds.map((id) => {
+      const productId = id.toLowerCase();
+      const product = productsById.get(productId)!;
+      return {
+        productId,
+        name: product.name,
+        currentPrice: product.price,
+        newPrice: adjustUnitPrice(product.price, percentage),
+      };
+    });
+  }
+
+  async applyPriceUpdate(businessId: string, selection: PriceUpdateProduct[], percentage: number) {
+    return mongoose.connection.transaction(async (session) => {
+      const expectedPrices = new Map(selection.map(({ productId, currentPrice }) => [productId.toLowerCase(), currentPrice]));
+      const products = await productRepository.findPricesByIds(businessId, [...expectedPrices.keys()], session);
+      if (products.length !== selection.length || products.some((product) =>
+        expectedPrices.get(product._id.toString()) !== product.price
+      )) {
+        throw new AppError('Cambió el catálogo desde la vista previa. Revisá los precios antes de confirmar.', 409);
+      }
+
+      const changes = products.flatMap((product) => {
+        const price = adjustUnitPrice(product.price, percentage);
+        if (price === product.price) return [];
+        const profitPercentage = product.cost > 0
+          ? calculateProfitPercentage(price, product.cost)
+          : Math.round(product.profitPercentage ?? 0);
+        validateProfitPercentage(profitPercentage);
+        return [{ productId: product._id.toString(), price, profitPercentage }];
+      });
+
+      if (changes.length) {
+        await productRepository.updatePrices(businessId, changes, session);
+      }
+      return { updatedCount: changes.length };
+    });
+  }
+
   async updateProduct(businessId: string, productId: string, input: UpdateProductInput) {
     const changesBarcodes = input.barcode !== undefined || input.alternateBarcodes !== undefined;
     if (changesBarcodes || input.category !== undefined || input.supplierId !== undefined) {
@@ -140,11 +208,11 @@ export class ProductsService {
     if (!currentProduct) throw new AppError('Producto no encontrado', 404);
     const cost = input.cost ?? currentProduct.cost;
     const currentPercentage = Math.round(currentProduct.profitPercentage
-      ?? (currentProduct.cost > 0 ? ((currentProduct.price - currentProduct.cost) / currentProduct.cost) * 100 : 0));
+      ?? (currentProduct.cost > 0 ? calculateProfitPercentage(currentProduct.price, currentProduct.cost) : 0));
     const profitPercentage = input.profitPercentage ?? (input.price !== undefined && cost > 0
-      ? Math.round(((input.price - cost) / cost) * 100)
+      ? calculateProfitPercentage(input.price, cost)
       : currentPercentage);
-    if (!Number.isInteger(profitPercentage) || profitPercentage < -100) throw new AppError('El porcentaje de ganancia debe ser un entero mayor o igual a -100', 400);
+    validateProfitPercentage(profitPercentage);
     let price = currentProduct.price;
     if (input.profitPercentage === undefined && input.price !== undefined) {
       price = input.price;

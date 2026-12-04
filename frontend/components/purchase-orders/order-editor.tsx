@@ -344,8 +344,8 @@ export function OrderEditor({ order }: { order: PurchaseOrder }) {
         <Card>
           <CardContent className="space-y-3 p-4">
             <div>
-              <h3 className="font-semibold">Encabezado del proveedor</h3>
-              <p className="text-sm text-[var(--muted)]">El proveedor pide completar estos datos. Se escriben en su lugar original del archivo.</p>
+              <h3 className="font-semibold">Datos del pedido</h3>
+              <p className="text-sm text-[var(--muted)]">Completá los campos que correspondan. Se guardan en el formulario de Excel.</p>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               {order.headerFields.map(field => (

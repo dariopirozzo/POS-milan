@@ -12,9 +12,21 @@ export type Cell = { value: CellValue; hasFormula: boolean };
 
 export class SheetData {
   private rows = new Map<number, Map<number, Cell>>();
+  private merges: { first: ReturnType<typeof splitCellRef>; last: ReturnType<typeof splitCellRef> }[] = [];
   maxRow = 0;
 
-  constructor(readonly name: string, readonly path: string) {}
+  constructor(readonly name: string, readonly path: string, readonly hidden = false) {}
+
+  addMerge(first: string, last: string) {
+    this.merges.push({ first: splitCellRef(first), last: splitCellRef(last) });
+  }
+
+  isMergedFollower(row: number, column: string) {
+    const col = columnIndex(column);
+    return this.merges.some(({ first, last }) =>
+      row >= first.row && row <= last.row && col >= first.col && col <= last.col
+      && (row !== first.row || col !== first.col));
+  }
 
   set(row: number, col: number, cell: Cell) {
     let cells = this.rows.get(row);
@@ -122,7 +134,8 @@ export async function openWorkbook(buffer: Buffer): Promise<Workbook> {
     const relId = attribute(match[0], 'r:id');
     const path = relId ? relTargets.get(relId) : undefined;
     if (!name || !path) continue;
-    const sheet = new SheetData(name, path);
+    const state = attribute(match[0], 'state');
+    const sheet = new SheetData(name, path, state === 'hidden' || state === 'veryHidden');
     parseSheet(await readEntry(zip, path), sharedStrings, sheet);
     sheets.push(sheet);
   }
@@ -139,6 +152,10 @@ export function splitCellRef(ref: string) {
 }
 
 function parseSheet(xml: string, sharedStrings: string[], sheet: SheetData) {
+  for (const match of xml.matchAll(/<mergeCell\b[^>]*>/g)) {
+    const ref = /^([A-Z]+[1-9]\d*):([A-Z]+[1-9]\d*)$/.exec(attribute(match[0], 'ref') ?? '');
+    if (ref) sheet.addMerge(ref[1], ref[2]);
+  }
   const dataStart = xml.indexOf('<sheetData');
   const body = dataStart >= 0 ? xml.slice(dataStart) : '';
   for (const rowMatch of body.matchAll(rowPattern)) {

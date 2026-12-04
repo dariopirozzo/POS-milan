@@ -19,6 +19,9 @@ La sección **Pedidos** (`/purchase-orders`) arma un pedido sobre el archivo `.x
 | `ehm-representaciones` | Dos hojas con `Codigo / Pedido / Descripcion / P. Final / Total / P. Sugerido` y una hoja con `Codigo Art-Tono … CODIGO / DESCRIPCION / PEDIDO` | B, y J para los esmaltes Cuvage | D (P. Final). El P. Sugerido es solo referencia |
 | `biobellus-mayorista` | Encabezado `CANTIDAD / Codigo / Nombre Articulo / Unid x bulto` | A | Pendiente: se muestran las tarifas como referencia |
 | `ll-listas-por-proveedor` | Bloques con `CODIGO … OFERTA / U/B / CTDO.` | B | F (precio común, provisorio si hay oferta) |
+| `cannon-np` | Hoja visible `NP` de Fragancias Cannon, con líneas regulares y premium | B, D, F y H | La nota de pedido no incluye precios |
+
+La nota de Fragancias Cannon permite completar los datos del cliente, entrega, pago y observaciones en la hoja `NP`. La unidad de pedido queda por confirmar. Los importes, números de factura y datos de cobranza anterior se conservan tal como vienen en el archivo.
 
 Si el archivo no coincide con un único formato, o falta un bloque que el formato necesita, la API responde 422 con «Plantilla pendiente de revisión» y no crea el pedido.
 
@@ -30,7 +33,7 @@ Están marcadas en el código y se muestran al empleado en «Reglas de esta plan
 - **Esmaltes Cuvage (EHM)**: la lista no informa su precio. Se resuelve con `CUVAGE_PRICE` en `templates/ehm.ts`.
 - **LL1312**: cuándo corresponde el precio de oferta. Hoy se valoriza a precio común y se muestra el importe a oferta como referencia. Se resuelve en `templates/ll1312.ts`.
 
-## Agregar un quinto formato
+## Agregar un formato
 
 1. Crear `backend/src/services/purchase-orders/templates/<formato>.ts` que exporte un `TemplateMapping` (`id`, `version`, `label`, `detect`, `parse`):
    - `detect` usa solo señales estructurales (encabezados, bloques, disposición de columnas). No uses el nombre del archivo, fechas ni cantidades fijas de filas. Devolvé `partial` si ves parte del formato pero falta un bloque necesario.

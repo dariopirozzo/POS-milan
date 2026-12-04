@@ -4,6 +4,18 @@ import { cacheProductsLocally, getCachedProducts } from "@/lib/offline/sales-que
 
 export type CreateProductInput = Omit<Product, "id" | "soldCount">;
 
+export type PriceUpdateRow = {
+  productId: string;
+  name: string;
+  currentPrice: number;
+  newPrice: number;
+};
+
+export type ApplyPriceUpdateInput = {
+  percentage: number;
+  products: Pick<PriceUpdateRow, "productId" | "currentPrice">[];
+};
+
 type BackendProduct = {
   id?: string;
   _id?: string;
@@ -127,6 +139,11 @@ export function matchesBarcode(product: Pick<BackendProduct, "barcode" | "altern
   );
 }
 
+export function isSaphirusProduct(product: Pick<Product, "supplier" | "name" | "category">) {
+  return [product.supplier, product.name, product.category]
+    .some((value) => value?.toLocaleLowerCase("es").includes("saphirus"));
+}
+
 export async function getProductByBarcode(barcode: string, signal?: AbortSignal) {
   const normalized = barcode.trim().replace(/\s+/g, "");
   const response = await apiRequest<ProductListResponse>(
@@ -164,6 +181,14 @@ export async function updateProduct(id: string, payload: Partial<CreateProductIn
   });
 
   return mapProduct(response);
+}
+
+export function previewProductPriceUpdate(payload: { productIds: string[]; percentage: number }) {
+  return apiRequest<PriceUpdateRow[]>("/products/price-updates/preview", { method: "POST", body: payload });
+}
+
+export function applyProductPriceUpdate(payload: ApplyPriceUpdateInput) {
+  return apiRequest<{ updatedCount: number }>("/products/price-updates/apply", { method: "POST", body: payload });
 }
 
 export function deleteProduct(id: string) {

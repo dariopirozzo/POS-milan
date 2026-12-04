@@ -4,12 +4,13 @@ import { matchesBarcode } from "@/lib/api/products";
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Boxes, Filter, PackagePlus, ScanBarcode, Search, TriangleAlert, X } from "lucide-react";
+import { Boxes, Filter, PackagePlus, Percent, ScanBarcode, Search, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
 import { ProductForm } from "@/components/products/product-form";
 import { ProductTable } from "@/components/products/product-table";
+import { PriceUpdateModal } from "@/components/products/price-update-modal";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalPanel } from "@/components/ui/modal";
 import {
@@ -63,6 +64,7 @@ export default function ProductsPage() {
   const updateProduct = useUpdateProduct();
   const deleteProduct = useDeleteProduct();
   const [search, setSearch] = useState("");
+  const [priceUpdateOpen, setPriceUpdateOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [lowStockModalOpen, setLowStockModalOpen] = useState(false);
   const [lowStockSearch, setLowStockSearch] = useState("");
@@ -73,6 +75,7 @@ export default function ProductsPage() {
   const announcedScanIdRef = useRef<string | null>(null);
 
   useUsbBarcodeScanner({
+    enabled: !priceUpdateOpen,
     onScan: (rawCode) => {
       const code = normalizeBarcode(rawCode);
 
@@ -381,11 +384,14 @@ export default function ProductsPage() {
                       <CardTitle>Buscar y filtrar</CardTitle>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 text-sm text-[var(--muted)]">
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--muted)]">
                     <Filter className="h-4 w-4" />
                     <span>
                       {filteredProducts.length} de {products.length} productos
                     </span>
+                    <Button type="button" variant="outline" disabled={!products.length} onClick={() => setPriceUpdateOpen(true)}>
+                      <Percent className="h-4 w-4" /> Actualizar precios
+                    </Button>
                   </div>
                 </div>
               </CardHeader>
@@ -435,6 +441,10 @@ export default function ProductsPage() {
           </Card>
         ) : null}
       </div>
+
+      {priceUpdateOpen && products ? (
+        <PriceUpdateModal products={products} onClose={() => setPriceUpdateOpen(false)} />
+      ) : null}
 
       {lowStockModalOpen ? (
         <Modal label="Alertas de stock" onClose={() => setLowStockModalOpen(false)}>

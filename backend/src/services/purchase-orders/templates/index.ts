@@ -1,6 +1,7 @@
 import { AppError } from '../../../utils/appError';
 import { Workbook } from '../xlsx';
 import { biobellus } from './biobellus';
+import { cannonNp } from './cannon-np';
 import { docLista } from './doc-lista';
 import { ehm } from './ehm';
 import { ll1312 } from './ll1312';
@@ -10,7 +11,7 @@ import { TemplateMapping } from './types';
  * Add a new supplier format here. Order does not matter: detection must match exactly one mapping.
  * Keep every released version registered: saved drafts reopen with the mapping version they were created with.
  */
-export const TEMPLATES: TemplateMapping[] = [docLista, ehm, biobellus, ll1312];
+export const TEMPLATES: TemplateMapping[] = [docLista, ehm, biobellus, ll1312, cannonNp];
 
 export const TEMPLATE_REVIEW_MESSAGE =
   'Plantilla pendiente de revisión. Este archivo no coincide con ninguno de los formatos soportados, así que no se armó el pedido.';

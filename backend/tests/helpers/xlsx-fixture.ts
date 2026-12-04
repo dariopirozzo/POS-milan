@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 
 export type FixtureCell = string | number | { f: string; v?: number | string };
-export type FixtureSheet = { name: string; rows: Record<number, Record<string, FixtureCell>>; extra?: string };
+export type FixtureSheet = { name: string; rows: Record<number, Record<string, FixtureCell>>; extra?: string; hidden?: boolean };
 
 /** Builds a small .xlsx with shared strings, formulas, a drawing and printer settings, like the supplier files. */
 export async function buildXlsx(sheets: FixtureSheet[]) {
@@ -30,7 +30,7 @@ export async function buildXlsx(sheets: FixtureSheet[]) {
 
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>');
-  zip.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, index) => `<sheet name="${escape(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets><calcPr calcId="144525"/></workbook>`);
+  zip.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, index) => `<sheet name="${escape(sheet.name)}" sheetId="${index + 1}"${sheet.hidden ? ' state="hidden"' : ''} r:id="rId${index + 1}"/>`).join('')}</sheets><calcPr calcId="144525"/></workbook>`);
   zip.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}</Relationships>`);
   sheetXml.forEach((xml, index) => zip.file(`xl/worksheets/sheet${index + 1}.xml`, xml));
   zip.file('xl/sharedStrings.xml', `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${strings.map(text => `<si><t xml:space="preserve">${escape(text)}</t></si>`).join('')}</sst>`);
@@ -54,6 +54,31 @@ export const docFixture = () => buildXlsx([{
     3722: { A: '000821', B: 'Articulo sin precio con pedido previo', D: 2 },
   },
 }]);
+
+export const cannonNpFixture = () => buildXlsx([
+  { name: 'Hoja1', hidden: true, rows: { 1: { A: 'Fragancias Cannon' }, 6: { A: '0001/2 x 80 x 6', B: 8 } } },
+  {
+    name: 'NP',
+    rows: {
+      1: { A: 'Fragancias CANNON', C: 'RAZON SOCIAL:', E: ' ZONA: ', F: 'CLTE Nº.: ', H: 'SUC 02' },
+      2: { A: ' FECHA:', C: ' DOMICILIO:', E: ' ORD./C.Nº.: ', G: ' CONDICION:' },
+      3: { A: 'LISTA ', C: ' LOCALIDAD:', E: ' ENVIAR POR : ' },
+      4: { A: 'L   I  N  E  A  S      R  E  G  U  L  A  R  E  S' },
+      5: { A: 'Familia Uno', C: 'Familia Dos', E: 'Familia Tres', G: 'Familia Cuatro' },
+      6: { A: '0001/2 x 80 x 6', C: '900/2 x 50 x 3', E: 'EDC 8812/5 x 250 x 6', G: '870/1 x 60 x 3' },
+      7: { A: 'No editable 2026', C: '100/1 Prob.', D: { f: 'B6', v: 0 }, E: '222/2 x 100', G: 'SUBTOTAL', H: { f: 'SUM(H6:H6)' } },
+      8: { A: 'L  I  N  E  A  S     P  R  E  M  I  U  M' },
+      9: { A: 'Familia Premium' },
+      10: { A: '0001/2 Prob.', B: 4 },
+      11: { A: 'INFORME COBRANZA FACTURA ANTERIOR', E: 'FORMA DE PAGO', G: 'LINEA PREMIUM' },
+      12: { A: 'FECHA', G: 'SUBTOTAL' },
+      13: { G: 'OF.:' },
+      14: { A: 'OBSERVACIONES:', G: 'TOTAL' },
+      15: { G: 'Fc. N°:' },
+    },
+    extra: '<mergeCells count="4"><mergeCell ref="A4:H4"/><mergeCell ref="E7:F7"/><mergeCell ref="E13:F13"/><mergeCell ref="A14:F15"/></mergeCells>',
+  },
+]);
 
 export const ehmFixture = () => {
   const header = { A: 'Codigo', B: 'Pedido', C: 'Descripcion', D: 'P. Final', E: 'Total', F: 'P. Sugerido', G: 'NOVEDADES Y OFERTAS' };

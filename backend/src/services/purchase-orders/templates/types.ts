@@ -34,6 +34,8 @@ export type HeaderField = {
   cell: string;
   value: string;
   maxLength: number;
+  /** Printed label can share its cell with the editable value. */
+  prefix?: string;
 };
 
 export type ParsedOrder = {
