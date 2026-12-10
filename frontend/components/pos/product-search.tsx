@@ -58,6 +58,7 @@ type ProductSearchProps = {
   onClearCart: () => void;
   onCheckout: (payload: {
     paymentMethod: PaymentMethod;
+    invoiceType?: "consumer_final" | "fiscal_ticket";
     paymentBreakdown?: PaymentAllocation[];
     discountPercentage?: number;
     printRequested?: boolean;
@@ -157,6 +158,7 @@ export function ProductSearch({
   const [createModalMode, setCreateModalMode] = useState<CreateModalMode>("custom");
   const [createForm, setCreateForm] = useState<CreateProductInput>(() => buildProductTemplate(""));
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [transferInvoiceType, setTransferInvoiceType] = useState<"consumer_final" | "fiscal_ticket">("fiscal_ticket");
   const [showInvoiceDialog, setShowInvoiceDialog] = useState(false);
   const [discountPercent, setDiscountPercent] = useState("0");
   const [selectedMixedMethods, setSelectedMixedMethods] = useState<SinglePaymentMethod[]>([
@@ -429,6 +431,7 @@ export function ProductSearch({
     const completed = await onCheckout({
       ...invoice,
       paymentMethod,
+      invoiceType: paymentMethod === "transfer" ? transferInvoiceType : undefined,
       paymentBreakdown: paymentMethod === "mixed" ? mixedBreakdown : undefined,
       discountPercentage: effectiveDiscountPercent,
       printRequested: true,
@@ -436,6 +439,7 @@ export function ProductSearch({
     if (!completed) return false;
 
     setPaymentMethod("cash");
+    setTransferInvoiceType("fiscal_ticket");
     setDiscountPercent("0");
     setSelectedMixedMethods(["cash", "debit_card"]);
     setMixedAmounts(splitMixedAmounts(0, ["cash", "debit_card"]));
@@ -850,10 +854,17 @@ export function ProductSearch({
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <p className="text-sm font-medium">Comprobante</p>
-                  <p className="flex min-h-11 items-center text-sm" aria-live="polite">
-                    {paymentMethod === "cash" ? "Ticket interno" : "Factura por ARCA"}
-                  </p>
+                  <Label htmlFor={paymentMethod === "transfer" ? "transfer-invoice-type" : undefined}>Comprobante</Label>
+                  {paymentMethod === "transfer" ? (
+                    <Select id="transfer-invoice-type" value={transferInvoiceType} onChange={(event) => setTransferInvoiceType(event.target.value as "consumer_final" | "fiscal_ticket")}>
+                      <option value="consumer_final">Ticket interno</option>
+                      <option value="fiscal_ticket">Ticket ARCA</option>
+                    </Select>
+                  ) : (
+                    <p className="flex min-h-11 items-center text-sm" aria-live="polite">
+                      {paymentMethod === "cash" ? "Ticket interno" : "Factura por ARCA"}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -922,7 +933,7 @@ export function ProductSearch({
                   className="h-14 w-full text-base font-bold disabled:bg-[var(--eucalyptus-soft)] disabled:text-[var(--success)] disabled:opacity-100"
                   disabled={!canCheckout || isSubmitting}
                   onClick={() => {
-                    if (paymentMethod === "cash") void submitCheckout();
+                    if (paymentMethod === "cash" || (paymentMethod === "transfer" && transferInvoiceType === "consumer_final")) void submitCheckout();
                     else setShowInvoiceDialog(true);
                   }}
                 >

@@ -28,7 +28,7 @@ function documentLabel(sale: SaleDetail) {
   return `Factura ${letter} ${String(sale.fiscalInvoice.voucherNumber).padStart(8, "0")}`;
 }
 
-export function downloadDeliveryNotePdf(sale: SaleDetail) {
+export function buildDeliveryNotePdf(sale: SaleDetail) {
   const payload = (sale.ticketPayload ?? {}) as {
     businessName?: string;
     businessAddress?: string;
@@ -151,5 +151,10 @@ export function downloadDeliveryNotePdf(sale: SaleDetail) {
   line(PAGE_MARGIN, right, y, 200);
   line(PAGE_MARGIN, right, y + 8, 230);
   y += 18;
-  pdf.save(`remito-${remittanceNumber}.pdf`);
+  return { pdf, fileName: `remito-${remittanceNumber}.pdf` };
+}
+
+export function downloadDeliveryNotePdf(sale: SaleDetail) {
+  const { pdf, fileName } = buildDeliveryNotePdf(sale);
+  pdf.save(fileName);
 }

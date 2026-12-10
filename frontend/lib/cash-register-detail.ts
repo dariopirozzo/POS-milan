@@ -53,8 +53,8 @@ export function cashRegisterMovements(closure: CashRegisterClosureDetail) {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(expense => ({
       id: expense.id,
-      title: expense.supplierName,
-      detail: expense.note || "Sin motivo informado",
+      title: expense.note || expense.supplierName || "Sin motivo informado",
+      detail: expense.note && expense.supplierName ? expense.supplierName : "",
       date: expense.createdAt,
       payment: CASH_REGISTER_PAYMENT_LABELS[expense.paymentMethod],
       amount: expense.amount,
@@ -70,7 +70,7 @@ export function cashRegisterMovements(closure: CashRegisterClosureDetail) {
   }));
 
   return [
-    { title: "Egresos", description: "Proveedor / motivo", rows: expenses,
+    { title: "Egresos", description: "Motivo", rows: expenses,
       total: Object.values(closure.supplierPaymentTotals).reduce((sum, amount) => sum + amount, 0) },
     ...(receipts.length ? [{ title: "Cobros de cuenta", description: "Venta / cliente", rows: receipts,
       total: receipts.reduce((sum, receipt) => sum + receipt.amount, 0) }] : []),

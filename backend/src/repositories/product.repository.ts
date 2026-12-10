@@ -2,6 +2,7 @@ import { ClientSession, FilterQuery, Types } from 'mongoose';
 import { IProduct, Product, type VatTreatment } from '../models/Product';
 
 interface ProductPaginationOptions {
+  stock?: 'in_stock' | 'out_of_stock' | 'low_stock';
   page: number;
   limit: number;
   category?: string;
@@ -60,12 +61,19 @@ interface UpdateProductData {
 
 export class ProductRepository {
   async listByBusiness(businessId: string, options: ProductPaginationOptions) {
-    const { page, limit, category, search, barcode } = options;
+    const { page, limit, category, search, barcode, stock } = options;
     const skip = (page - 1) * limit;
 
     const query: FilterQuery<IProduct> = {
       businessId: new Types.ObjectId(businessId),
     };
+
+    if (stock === 'in_stock') query.stock = { $gt: 0 };
+    if (stock === 'out_of_stock') query.stock = { $lte: 0 };
+    if (stock === 'low_stock') {
+      query.stock = { $gt: 0 };
+      query.$expr = { $lt: ['$stock', { $ifNull: ['$minimumStock', 0] }] };
+    }
 
     if (category) {
       const exactCategory = new RegExp(`^\\s*${escapeRegex(category)}\\s*$`);
@@ -97,8 +105,18 @@ export class ProductRepository {
       ] }];
     }
 
+    const itemsQuery = stock === 'low_stock' || stock === 'out_of_stock'
+      ? Product.aggregate([
+        { $match: query },
+        { $addFields: { stockShortage: { $max: [{ $subtract: [{ $ifNull: ['$minimumStock', 0] }, '$stock'] }, 0] } } },
+        { $sort: { stockShortage: -1, stock: 1, createdAt: -1, _id: -1 } },
+        { $skip: skip },
+        { $limit: limit },
+        { $project: { stockShortage: 0 } },
+      ])
+      : Product.find(query).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit);
     const [items, total] = await Promise.all([
-      Product.find(query).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit),
+      itemsQuery,
       Product.countDocuments(query),
     ]);
 

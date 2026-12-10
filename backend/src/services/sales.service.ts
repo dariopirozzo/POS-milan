@@ -387,7 +387,8 @@ export class SalesService {
 
     const requestedPaymentMethod = normalizeLegacyPaymentMethod(input.paymentMethod);
     const initialPayment = input.initialPayment === undefined ? undefined : roundAmount(input.initialPayment);
-    const requiresFiscalInvoice = requestedPaymentMethod !== 'cash' && initialPayment !== 0;
+    const requiresFiscalInvoice = requestedPaymentMethod !== 'cash' && initialPayment !== 0 &&
+      !(requestedPaymentMethod === 'transfer' && !input.customerId && input.invoiceType === 'consumer_final');
     const invoiceType = requiresFiscalInvoice ? 'fiscal_ticket' : 'consumer_final';
     const enteredRecipient = requiresFiscalInvoice && input.invoiceLetter && input.fiscalRecipient
       ? normalizeFiscalRecipient(input.invoiceLetter, input.fiscalRecipient)

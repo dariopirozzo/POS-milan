@@ -251,11 +251,19 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
     assert.equal(cash.fiscalInvoice, null);
     assert.equal(emission.mock.callCount(), initialEmissions);
 
+    const { sale: internalTransfer } = await salesService.createSale(businessId, userId, {
+      items, paymentMethod: 'transfer', invoiceType: 'consumer_final',
+    });
+    assert.equal(internalTransfer.invoiceType, 'consumer_final');
+    assert.equal(internalTransfer.billingStatus, 'not_applicable');
+    assert.equal(internalTransfer.fiscalInvoice, null);
+    assert.equal(emission.mock.callCount(), initialEmissions);
+
     for (const paymentMethod of ['transfer', 'credit_card', 'debit_card', 'mixed']) {
       const { sale } = await salesService.createSale(businessId, userId, {
         items,
         paymentMethod,
-        invoiceType: 'consumer_final',
+        invoiceType: paymentMethod === 'transfer' ? 'fiscal_ticket' : 'consumer_final',
         paymentBreakdown: paymentMethod === 'mixed'
           ? [{ method: 'cash', amount: 21 }, { method: 'transfer', amount: 100 }]
           : undefined,
@@ -293,7 +301,7 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
       const retried = await salesService.retrySaleBilling(businessId, sale.id);
       assert.equal(retried.billingStatus, 'billed');
       assert.equal(emission.mock.callCount(), initialEmissions + 6);
-      assert.equal((await Product.findById(product._id))?.stock, 3);
+      assert.equal((await Product.findById(product._id))?.stock, 2);
     } finally {
       reject = false;
     }

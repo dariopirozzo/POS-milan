@@ -46,7 +46,7 @@ const closeCashSchema = z.object({
 
 const supplierPaymentSchema = z.object({
   body: z.object({
-    supplierName: z.string().trim().min(1),
+    supplierName: z.string().trim().min(1).optional(),
     amount: z.number().positive(),
     paymentMethod: z.enum(['cash', 'transfer', 'credit_card', 'debit_card']),
     note: z.string().trim().max(300).optional(),
@@ -66,7 +66,7 @@ const supplierPaymentByIdSchema = z.object({
 
 const updateSupplierPaymentSchema = z.object({
   body: z.object({
-    supplierName: z.string().trim().min(1),
+    supplierName: z.string().trim().min(1).optional(),
     amount: z.number().positive(),
     paymentMethod: z.enum(['cash', 'transfer', 'credit_card', 'debit_card']),
     note: z.string().trim().max(300).optional(),

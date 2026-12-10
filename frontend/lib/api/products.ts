@@ -59,6 +59,7 @@ export type ProductPage = {
 };
 
 export type ProductPageOptions = {
+  stock?: "in_stock" | "out_of_stock" | "low_stock";
   page: number;
   limit: number;
   search?: string;
@@ -154,6 +155,7 @@ export async function getProductsPage(options: ProductPageOptions, signal?: Abor
   const params = new URLSearchParams({ page: String(options.page), limit: String(options.limit) });
   if (options.search?.trim()) params.set("search", options.search.trim());
   if (options.category) params.set("category", options.category);
+  if (options.stock) params.set("stock", options.stock);
 
   let response: {
       items: BackendProduct[];
@@ -171,11 +173,19 @@ export async function getProductsPage(options: ProductPageOptions, signal?: Abor
     const cached = getCachedProducts();
     if (!cached.length) throw error;
     const filtered = cached.filter(product => {
+      if (options.stock === "in_stock" && product.stock <= 0) return false;
+      if (options.stock === "out_of_stock" && product.stock > 0) return false;
+      if (options.stock === "low_stock" && !(product.stock > 0 && product.stock < (product.minimumStock ?? 0))) return false;
       const category = product.category?.trim() || "SIN RUBRO";
       if (options.category && category !== options.category) return false;
       return !options.search?.trim() || matchesBarcode(product, options.search)
         || matchesSearchTokens(options.search, product.name, product.supplier ?? "", category);
     });
+    if (options.stock === "low_stock" || options.stock === "out_of_stock") {
+      filtered.sort((a, b) =>
+        Math.max((b.minimumStock ?? 0) - b.stock, 0) - Math.max((a.minimumStock ?? 0) - a.stock, 0) || a.stock - b.stock,
+      );
+    }
     const totalPages = Math.ceil(filtered.length / options.limit);
     const page = Math.min(options.page, Math.max(1, totalPages));
     const start = (page - 1) * options.limit;

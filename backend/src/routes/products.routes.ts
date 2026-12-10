@@ -51,6 +51,7 @@ const listProductsSchema = z.object({
     category: z.string().optional(),
     search: z.string().optional(),
     barcode: z.string().optional(),
+    stock: z.enum(['in_stock', 'out_of_stock', 'low_stock']).optional(),
   }),
 });
 

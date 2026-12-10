@@ -121,7 +121,8 @@ export function queueOfflineSale(input: {
   );
   const discount = discountParts(subtotal, input.payload.discountPercentage);
   const total = roundAmount(Math.max(subtotal - discount.amount, 0));
-  const requiresFiscalInvoice = input.payload.paymentMethod !== "cash";
+  const requiresFiscalInvoice = input.payload.paymentMethod !== "cash" &&
+    !(input.payload.paymentMethod === "transfer" && !input.payload.customerId && input.payload.invoiceType === "consumer_final");
 
   const sale: SaleDetail = {
     id,

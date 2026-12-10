@@ -1,12 +1,14 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Minus,
   Pencil,
   Percent,
   Plus,
+  Printer,
+  Download,
   ReceiptText,
   Search,
   Trash2,
@@ -63,6 +65,7 @@ import { useProducts } from "@/lib/hooks/use-products";
 import { isSaphirusProduct, matchesBarcode } from "@/lib/api/products";
 import { useCreateSale, useRetrySaleBilling, useSales } from "@/lib/hooks/use-sales";
 import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
+import { buildDeliveryNotePdf } from "@/lib/printing/delivery-note";
 import { apiRequest } from "@/lib/api/client";
 import { formatCurrency } from "@/lib/utils";
 
@@ -308,6 +311,9 @@ export default function CustomersPage() {
   const [showInvoiceDialog, setShowInvoiceDialog] = useState(false);
   const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, "mixed">>("cash");
+  const [deliveryPreview, setDeliveryPreview] = useState<{ url: string; fileName: string } | null>(null);
+  const deliveryFrameRef = useRef<HTMLIFrameElement>(null);
+  useEffect(() => () => { if (deliveryPreview) URL.revokeObjectURL(deliveryPreview.url); }, [deliveryPreview]);
 
   const customers = customersQuery.data ?? EMPTY_CUSTOMERS;
   const products = productsQuery.data ?? EMPTY_PRODUCTS;
@@ -609,11 +615,17 @@ export default function CustomersPage() {
       } else {
         try {
           await downloadSaleReceiptPdf(result.sale);
-          toast.success(onAccount
-            ? `Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`
-            : "Venta registrada. Se descargó el comprobante.");
         } catch {
           toast.warning("Venta registrada. Podés descargar el comprobante desde Historial de ventas.");
+        }
+        try {
+          const { pdf, fileName } = buildDeliveryNotePdf(result.sale);
+          setDeliveryPreview({ url: URL.createObjectURL(pdf.output("blob")), fileName });
+          toast.success(onAccount
+            ? `Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`
+            : "Venta registrada.");
+        } catch {
+          toast.warning("Venta registrada. Podés descargar el remito desde la cuenta del cliente.");
         }
       }
       return true;
@@ -1585,6 +1597,37 @@ export default function CustomersPage() {
       {invoiceSaleId && (
         <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
           onIssued={async (sale) => { await downloadSaleReceiptPdf(sale); }} />
+      )}
+      {deliveryPreview && (
+        <Modal label="Vista previa del remito" onClose={() => setDeliveryPreview(null)}>
+          <ModalPanel className="flex h-full max-w-5xl flex-col overflow-hidden">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] p-3 sm:px-5 sm:py-4">
+              <p className="font-semibold">Vista previa del remito</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" onClick={() => {
+                  try {
+                    const frame = deliveryFrameRef.current?.contentWindow;
+                    if (!frame) throw new Error();
+                    frame.focus();
+                    frame.print();
+                  } catch {
+                    toast.error("No se pudo abrir la impresión. Descargá el remito para imprimirlo.");
+                  }
+                }}><Printer className="h-4 w-4" /> Imprimir</Button>
+                <Button type="button" variant="outline" onClick={() => {
+                  const link = document.createElement("a");
+                  link.href = deliveryPreview.url;
+                  link.download = deliveryPreview.fileName;
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                }}><Download className="h-4 w-4" /> Descargar PDF</Button>
+                <Button type="button" onClick={() => setDeliveryPreview(null)}>Cerrar</Button>
+              </div>
+            </div>
+            <iframe ref={deliveryFrameRef} title="Vista previa del remito" src={deliveryPreview.url} className="min-h-0 w-full flex-1 border-0" />
+          </ModalPanel>
+        </Modal>
       )}
     </AppShell>
   );

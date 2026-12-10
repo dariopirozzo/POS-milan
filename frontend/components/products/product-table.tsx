@@ -68,7 +68,7 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
             </TableHeader>
             <TableBody>
               {products.length ? products.map((product) => {
-                const lowStock = product.stock < (product.minimumStock ?? 10);
+                const lowStock = product.stock > 0 && product.stock < (product.minimumStock ?? 0);
 
                 return (
                   <TableRow key={product.id}>
@@ -90,8 +90,10 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
                     <TableCell>{formatCurrency(product.price)}</TableCell>
                     <TableCell>{formatCurrency(product.cost)}</TableCell>
                     <TableCell>
-                      {lowStock ? (
-                        <Badge variant="warning" tooltip={`Quedan ${product.stock} unidades, por debajo del mínimo configurado de ${product.minimumStock ?? 10}.`}>{product.stock}</Badge>
+                      {product.stock <= 0 ? (
+                        <Badge variant="warning" tooltip={`Sin stock. Mínimo configurado: ${product.minimumStock ?? 0}.`}>Sin stock · mínimo {product.minimumStock ?? 0}</Badge>
+                      ) : lowStock ? (
+                        <Badge variant="warning" tooltip={`Quedan ${product.stock} unidades, por debajo del mínimo configurado de ${product.minimumStock ?? 0}.`}>{product.stock} · mínimo {product.minimumStock ?? 0}</Badge>
                       ) : (
                         <Badge variant="default" tooltip={`Stock disponible: ${product.stock} unidades.`}>{product.stock}</Badge>
                       )}

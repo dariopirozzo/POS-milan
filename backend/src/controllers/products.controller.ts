@@ -21,6 +21,7 @@ export const getProducts = asyncHandler(async (req: Request, res: Response) => {
     category: req.query.category as string | undefined,
     search: req.query.search as string | undefined,
     barcode: req.query.barcode as string | undefined,
+    stock: req.query.stock as 'in_stock' | 'out_of_stock' | 'low_stock' | undefined,
   });
 
   res.status(200).json(result);

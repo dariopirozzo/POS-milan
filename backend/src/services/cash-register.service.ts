@@ -372,7 +372,7 @@ export class CashRegisterService {
     const expenseEntries = recentSupplierPayments.map((row) => ({
       id: String(row.payment?.id ?? `${row.sessionId}`),
       type: 'supplier_payment' as const,
-      title: `Pago proveedor: ${String(row.payment?.supplierName ?? 'Proveedor')}`,
+      title: String(row.payment?.note || row.payment?.supplierName || 'Egreso'),
       subtitle: String(row.payment?.paymentMethod ?? 'cash'),
       amount: roundAmount(Number(row.payment?.amount ?? 0)),
       createdAt: row.payment?.createdAt,
@@ -527,7 +527,7 @@ export class CashRegisterService {
     sessionId: string,
     userId: string,
     input: {
-      supplierName: string;
+      supplierName?: string;
       amount: number;
       paymentMethod: string;
       note?: string;
@@ -540,10 +540,6 @@ export class CashRegisterService {
     }
 
     const supplierName = String(input.supplierName ?? '').trim();
-    if (!supplierName) {
-      throw new AppError('El proveedor es obligatorio', 400);
-    }
-
     const amount = roundAmount(Number(input.amount ?? 0));
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new AppError('El monto debe ser mayor a cero', 400);
@@ -584,7 +580,7 @@ export class CashRegisterService {
     paymentId: string,
     userId: string,
     input: {
-      supplierName: string;
+      supplierName?: string;
       amount: number;
       paymentMethod: string;
       note?: string;
@@ -602,10 +598,6 @@ export class CashRegisterService {
     }
 
     const supplierName = String(input.supplierName ?? '').trim();
-    if (!supplierName) {
-      throw new AppError('El proveedor es obligatorio', 400);
-    }
-
     const amount = roundAmount(Number(input.amount ?? 0));
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new AppError('El monto debe ser mayor a cero', 400);
@@ -631,7 +623,7 @@ export class CashRegisterService {
 
     session.supplierPayments[paymentIndex] = {
       ...currentPayment,
-      supplierName,
+      supplierName: input.supplierName === undefined ? currentPayment.supplierName : supplierName,
       amount,
       paymentMethod,
       note: String(input.note ?? '').trim() || undefined,

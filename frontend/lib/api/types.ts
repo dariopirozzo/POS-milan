@@ -367,7 +367,7 @@ export type SupplierPayment = {
 };
 
 export type RegisterSupplierPaymentInput = {
-  supplierName: string;
+  supplierName?: string;
   amount: number;
   paymentMethod: SinglePaymentMethod;
   note?: string;

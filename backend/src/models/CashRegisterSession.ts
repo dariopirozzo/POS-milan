@@ -51,7 +51,7 @@ const paymentTotalsSchema = new Schema<PaymentTotals>(
 const supplierPaymentSchema = new Schema(
   {
     id: { type: String, required: true },
-    supplierName: { type: String, required: true, trim: true },
+    supplierName: { type: String, default: '', trim: true },
     amount: { type: Number, required: true, min: 0 },
     paymentMethod: { type: String, enum: [...SINGLE_PAYMENT_METHODS], required: true },
     note: { type: String, trim: true },

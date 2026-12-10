@@ -7,6 +7,7 @@ import { productRepository } from '../repositories/product.repository';
 import { AppError } from '../utils/appError';
 
 interface ListProductsInput {
+  stock?: 'in_stock' | 'out_of_stock' | 'low_stock';
   page?: number;
   limit?: number;
   category?: string;
@@ -121,6 +122,7 @@ export class ProductsService {
       category: input.category,
       search: input.search,
       barcode: input.barcode,
+      stock: input.stock,
     });
   }
 

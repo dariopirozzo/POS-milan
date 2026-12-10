@@ -59,7 +59,8 @@ export function ProductForm({
   } : INITIAL_VALUES;
   const [values, setValues] = useState<CreateProductInput>(normalizedInitial);
   const [eanDraft, setEanDraft] = useState("");
-  const [stockAdjustment, setStockAdjustment] = useState(0);
+  const [currentStockDraft, setCurrentStockDraft] = useState(String(normalizedInitial.stock));
+  const [stockAdjustment, setStockAdjustment] = useState("0");
   const [stockError, setStockError] = useState("");
   const generateBarcode = useMutation({
     mutationFn: generateProductBarcode,
@@ -75,7 +76,9 @@ export function ProductForm({
     (values.cost === 0 || values.profitPercentage === normalizedInitial.profitPercentage)
     ? initialValues.price
     : Number((values.cost * (1 + values.profitPercentage / 100)).toFixed(2));
-  const finalStock = isEditMode ? values.stock + stockAdjustment : values.stock;
+  const currentStock = Number(currentStockDraft);
+  const adjustment = Number(stockAdjustment);
+  const finalStock = isEditMode ? currentStock + adjustment : values.stock;
 
   const handleChange = <K extends keyof CreateProductInput>(
     key: K,
@@ -103,9 +106,16 @@ export function ProductForm({
       return;
     }
 
-    if (isEditMode && finalStock < 0) {
-      setStockError("El ajuste no puede dejar el stock final por debajo de 0.");
-      return;
+    if (isEditMode) {
+      if (!currentStockDraft.trim() || !Number.isInteger(currentStock) || currentStock < 0 ||
+          !stockAdjustment.trim() || !Number.isInteger(adjustment)) {
+        setStockError("Ingresá un stock actual no negativo y un ajuste en unidades enteras.");
+        return;
+      }
+      if (finalStock < 0) {
+        setStockError("El ajuste no puede dejar el stock final por debajo de 0.");
+        return;
+      }
     }
 
     setStockError("");
@@ -270,18 +280,20 @@ export function ProductForm({
               <>
                 <div className="space-y-2">
                   <Label htmlFor="current-stock">Stock actual</Label>
-                  <Input id="current-stock" value={String(values.stock)} readOnly />
+                  <Input id="current-stock" type="number" min="0" step="1" required value={currentStockDraft} onChange={(event) => { setCurrentStockDraft(event.target.value); setStockError(""); }} />
                 </div>
 
                 <div className="space-y-2">
                   <Label htmlFor="stock-adjustment">Ajuste de stock</Label>
                   <Input
                     id="stock-adjustment"
-                    type="number"
-                    step="1"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="-?[0-9]+"
+                    required
                     value={stockAdjustment}
                     onChange={(event) => {
-                      setStockAdjustment(Number(event.target.value));
+                      setStockAdjustment(event.target.value);
                       setStockError("");
                     }}
                   />
@@ -368,7 +380,7 @@ export function ProductForm({
             </p>
             <p className="mt-2 text-sm text-[var(--muted)]">
               {isEditMode
-                ? "El stock actual se conserva como referencia. El ajuste permite sumar unidades o retirar mercadería con valores negativos."
+                ? "Podés editar el stock actual y aplicar un ajuste positivo o negativo para obtener el stock final."
                 : "El stock mínimo te ayuda a detectar qué productos necesitan reposición."}
             </p>
           </div>

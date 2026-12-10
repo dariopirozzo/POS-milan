@@ -177,3 +177,47 @@ export function buildCashRegisterClosureReceiptPdf(closure: CashRegisterTicket) 
 export function downloadCashRegisterClosureReceiptPdf(closure: CashRegisterTicket) {
   buildCashRegisterClosureReceiptPdf(closure).save(`ticket-caja-${cashRegisterTicketCode(closure)}.pdf`);
 }
+
+export function buildCashRegisterClosureThermalRaster(closure: CashRegisterTicket) {
+  const { height, lines, dividers } = layoutPdf(closure);
+  const dotsPerMm = 8;
+  const headWidth = 384;
+  const rowBytes = headWidth / 8;
+  const rows = Math.ceil(height * dotsPerMm);
+  if (rows > 40_000) throw new Error("El ticket supera el largo admitido por la impresión térmica.");
+  const raster = new Uint8Array(rows * rowBytes);
+  const canvas = document.createElement("canvas");
+  canvas.width = headWidth;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("No se pudo preparar la imagen del ticket.");
+  const offset = (width - headWidth / dotsPerMm) / 2;
+  for (let top = 0; top < rows; top += 512) {
+    const stripeHeight = Math.min(512, rows - top);
+    canvas.height = stripeHeight;
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, headWidth, stripeHeight);
+    context.setTransform(dotsPerMm, 0, 0, dotsPerMm, -offset * dotsPerMm, -top);
+    context.fillStyle = "#000";
+    context.strokeStyle = "#000";
+    context.lineWidth = 0.2;
+    context.setLineDash([1, 1]);
+    for (const y of dividers) {
+      context.beginPath();
+      context.moveTo(margin, y);
+      context.lineTo(margin + contentWidth, y);
+      context.stroke();
+    }
+    for (const line of lines) {
+      context.font = `bold ${line.size * 25.4 / 72}px "Courier New", monospace`;
+      context.textAlign = line.align;
+      context.fillText(line.text, line.x, line.y);
+    }
+    const pixels = context.getImageData(0, 0, headWidth, stripeHeight).data;
+    for (let row = 0; row < stripeHeight; row++) {
+      for (let column = 0; column < headWidth; column++) {
+        if (pixels[(row * headWidth + column) * 4] < 180) raster[(top + row) * rowBytes + (column >> 3)] |= 0x80 >> (column % 8);
+      }
+    }
+  }
+  return raster;
+}

@@ -134,7 +134,7 @@ For local production builds, this repo now includes `.env.production` pointing t
 
 ## Impresión térmica en Windows
 
-El botón **Imprimir en térmica** envía los comprobantes de venta por ESC/POS a la impresora elegida en el asistente. Se puede usar desde el cierre de una venta y desde el detalle de ventas. El alto sigue al contenido y se agregan 8 mm al final para el corte manual.
+El botón **Imprimir en térmica** envía los comprobantes de venta por ESC/POS a la impresora elegida en el asistente. Se puede usar desde el cierre de una venta, el detalle de ventas y el ticket resumen en Comprobantes del detalle de cierre de caja. El alto sigue al contenido y se agregan 8 mm al final para el corte manual.
 
 1. En Windows de 64 bits, abrir `PosMilanThermal.exe` en la computadora donde está instalada la impresora. El ejecutable autocontenido se prepara con el comando de este apartado.
 2. En el primer inicio, pegar la URL con la que se abre POS Milan. El asistente guarda su origen en `%LOCALAPPDATA%\POS Milan\thermal-origin.txt`. Si cambia la dirección, cerrar el asistente y borrar ese archivo para configurarla de nuevo.

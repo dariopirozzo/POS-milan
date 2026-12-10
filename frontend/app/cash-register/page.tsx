@@ -101,7 +101,6 @@ export default function CashRegisterPage() {
 
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [isOpenCashModalOpen, setIsOpenCashModalOpen] = useState(false);
-  const [supplierName, setSupplierName] = useState("");
   const [supplierAmount, setSupplierAmount] = useState("0");
   const [supplierMethod, setSupplierMethod] = useState<keyof typeof PAYMENT_LABELS>("cash");
   const [supplierNote, setSupplierNote] = useState("");
@@ -215,14 +214,8 @@ export default function CashRegisterPage() {
       return;
     }
 
-    if (!supplierName.trim()) {
-      toast.error("Ingresá el proveedor");
-      return;
-    }
-
     try {
       const payload = {
-        supplierName: supplierName.trim(),
         amount: Number(supplierAmount || 0),
         paymentMethod: supplierMethod,
         note: supplierNote.trim() || undefined,
@@ -240,7 +233,6 @@ export default function CashRegisterPage() {
           payload,
         });
       }
-      setSupplierName("");
       setSupplierAmount("0");
       setSupplierMethod("cash");
       setSupplierNote("");
@@ -261,7 +253,6 @@ export default function CashRegisterPage() {
       return;
     }
 
-    setSupplierName(expense.supplierName);
     setSupplierAmount(String(expense.amount));
     setSupplierMethod(expense.paymentMethod);
     setSupplierNote(expense.note ?? "");
@@ -428,7 +419,6 @@ export default function CashRegisterPage() {
                         return;
                       }
                       setEditingExpenseId(null);
-                      setSupplierName("");
                       setSupplierAmount("0");
                       setSupplierMethod("cash");
                       setSupplierNote("");
@@ -510,7 +500,6 @@ export default function CashRegisterPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead>Fecha</TableHead>
-                            <TableHead>Proveedor</TableHead>
                             <TableHead>Medio</TableHead>
                             <TableHead>Motivo</TableHead>
                             <TableHead>Monto</TableHead>
@@ -524,9 +513,8 @@ export default function CashRegisterPage() {
                             .map((expense) => (
                               <TableRow key={expense.id}>
                                 <TableCell>{formatDateTime(expense.createdAt)}</TableCell>
-                                <TableCell>{expense.supplierName}</TableCell>
                                 <TableCell>{PAYMENT_LABELS[expense.paymentMethod]}</TableCell>
-                                <TableCell>{expense.note?.trim() || "-"}</TableCell>
+                                <TableCell>{expense.note?.trim() || expense.supplierName || "-"}</TableCell>
                                 <TableCell className="font-semibold text-[var(--danger)]">
                                   -{formatCurrency(expense.amount)}
                                 </TableCell>
@@ -680,7 +668,6 @@ export default function CashRegisterPage() {
             <p className="mt-1 text-sm text-[var(--muted)]">Este egreso impacta en caja y en el ticket de cierre.</p>
 
             <div className="mt-4 space-y-3">
-              <Input placeholder="Proveedor" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} />
               <Input
                 type="number"
                 step="0.01"

@@ -1,8 +1,9 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, Download, X } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, Download, Printer, X } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { CashMetricInfo } from "@/components/cash-register/cash-metric-info";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import {
 } from "@/lib/cash-register-detail";
 import { useCashRegisterClosureDetail } from "@/lib/hooks/use-cash-register";
 import {
+  buildCashRegisterClosureThermalRaster,
   cashRegisterPaymentNote,
   cashRegisterTicketCode,
   cashRegisterTicketPayments,
@@ -27,6 +29,7 @@ import {
 import {
   downloadCashRegisterClosureReportPdf,
 } from "@/lib/printing/cash-register-closure-report";
+import { sendThermalRaster } from "@/lib/printing/thermal-printer";
 import { THERMAL_PAPER_WIDTH_MM } from "@/lib/printing/thermal-paper";
 import { cn, formatCurrency } from "@/lib/utils";
 
@@ -180,6 +183,8 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
   const [view, setView] = useState<ClosureView>("summary");
   const [documentType, setDocumentType] = useState<DocumentType>("summary");
   const contentRef = useRef<HTMLDivElement>(null);
+  const printingRef = useRef(false);
+  const [printing, setPrinting] = useState(false);
   const panelId = useId();
   const isReport = documentType === "report" && Boolean(closure);
   const title = historical && !historical.closedAt ? "Detalle de turno" : "Detalle de cierre";
@@ -189,6 +194,21 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
   function downloadDocument() {
     if (isReport && closure) downloadCashRegisterClosureReportPdf(closure);
     else if (shift) downloadCashRegisterClosureReceiptPdf(shift);
+  }
+
+  async function printSummary() {
+    if (!shift || printingRef.current) return;
+    printingRef.current = true;
+    setPrinting(true);
+    try {
+      await sendThermalRaster(buildCashRegisterClosureThermalRaster(shift));
+      toast.success("Resumen enviado a la impresora térmica");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo enviar el ticket.");
+    } finally {
+      printingRef.current = false;
+      setPrinting(false);
+    }
   }
 
   return (
@@ -339,6 +359,7 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
                       </label>
                     ) : <p className="font-semibold">Ticket resumen · {THERMAL_PAPER_WIDTH_MM} mm</p>}
                     <div className="flex flex-wrap gap-2">
+                      {!isReport && <Button size="sm" variant="outline" disabled={printing} onClick={printSummary}><Printer aria-hidden="true" className="h-4 w-4" /> {printing ? "Enviando a térmica…" : "Imprimir en térmica"}</Button>}
                       <Button size="sm" variant="success" onClick={downloadDocument}><Download aria-hidden="true" className="h-4 w-4" /> Descargar PDF</Button>
                     </div>
                   </div>
