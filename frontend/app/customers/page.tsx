@@ -18,6 +18,7 @@ import { toast } from "sonner";
 
 import { CustomerAccount } from "@/components/customer-account";
 import { ExistingSaleInvoiceDialog, InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
+import { SaleCreditNoteButton } from "@/components/sale-credit-note";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -786,9 +787,14 @@ export default function CustomersPage() {
                               </Badge>
                             </TableCell>
                             <TableCell className="text-right">
-                              <Button size="sm" variant="outline" disabled={!customer} onClick={() => customer && setAccountCustomer(customer)}>
-                                Ver cuenta
-                              </Button>
+                              <div className="flex justify-end gap-2">
+                                {sale.voucherNumber && [1, 6, 11, 51].includes(sale.voucherType ?? 0) ? (
+                                  <SaleCreditNoteButton saleId={sale.id} />
+                                ) : null}
+                                <Button size="sm" variant="outline" disabled={!customer} onClick={() => customer && setAccountCustomer(customer)}>
+                                  Ver cuenta
+                                </Button>
+                              </div>
                             </TableCell>
                           </TableRow>
                         );

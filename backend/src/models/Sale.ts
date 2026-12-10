@@ -46,6 +46,7 @@ export interface ISale extends Document {
   invoiceType: InvoiceType;
   paymentMethod: PaymentMethod;
   paymentBreakdown: ISalePaymentAllocation[];
+  receiptAllocations?: Array<{ referenceId: Types.ObjectId; kind: 'receipt' | 'credit'; amount: number }>;
   initialPayment?: number;
   accountReceipts?: Array<{
     reference: string;
@@ -123,12 +124,20 @@ const saleSchema = new Schema<ISale>(
     paymentMethod: {
       type: String,
       enum: [...PAYMENT_METHODS],
-      required: true,
+      required(this: ISale): boolean { return this.source !== 'dsi'; },
     },
     paymentBreakdown: {
       type: [salePaymentAllocationSchema],
       required: true,
       default: [],
+    },
+    receiptAllocations: {
+      type: [new Schema({
+        referenceId: { type: Schema.Types.ObjectId, required: true },
+        kind: { type: String, enum: ['receipt', 'credit'], required: true },
+        amount: { type: Number, required: true },
+      }, { _id: false })],
+      default: undefined,
     },
     initialPayment: { type: Number, min: 0 },
     accountReceipts: {

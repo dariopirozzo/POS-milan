@@ -42,7 +42,7 @@ export async function listCashHistory(businessId: string, from: string, to: stri
   const { start, end } = salesHistoryRange(from, to);
   const owner = new Types.ObjectId(businessId);
   const db = CashRegisterSession.db.db!;
-  const nativeFilter = { businessId: owner, status: 'closed', closedAt: { $gte: start, $lte: end } };
+  const nativeFilter = { businessId: owner, source: { $ne: 'dsi' }, status: 'closed', closedAt: { $gte: start, $lte: end } };
   const low = from + 'T00:00:00';
   const high = to + 'T23:59:59.999';
   const legacyFilter = {

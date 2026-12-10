@@ -156,7 +156,7 @@ export class PurchasesService {
     const session = await mongoose.startSession();
     try {
       return await session.withTransaction(async () => {
-        const purchase = await Purchase.findOne({ _id: purchaseId, businessId }).session(session);
+        const purchase = await Purchase.findOne({ _id: purchaseId, businessId, source: { $ne: 'dsi' } }).session(session);
         if (!purchase) throw new AppError('Compra no encontrada', 404);
         if ((purchase.get('__v') ?? 0) !== input.version) {
           throw new AppError('La compra cambió desde que la abriste. Volvé a abrirla para editarla.', 409);

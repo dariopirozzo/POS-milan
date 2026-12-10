@@ -3,10 +3,6 @@ import { jsPDF } from "jspdf";
 import type { SaleDetail } from "@/lib/api";
 import { formatCurrency } from "@/lib/utils";
 
-type DeliveryNoteOptions = {
-  printWindow?: Window | null;
-};
-
 const PAGE_MARGIN = 18;
 const PAGE_WIDTH = 210;
 const CONTENT_WIDTH = PAGE_WIDTH - PAGE_MARGIN * 2;
@@ -32,19 +28,7 @@ function documentLabel(sale: SaleDetail) {
   return `Factura ${letter} ${String(sale.fiscalInvoice.voucherNumber).padStart(8, "0")}`;
 }
 
-function openPreview(url: string, printWindow?: Window | null) {
-  const target = printWindow && !printWindow.closed ? printWindow : window.open("", "_blank");
-  if (!target) return false;
-  target.location.href = url;
-  target.focus();
-  return true;
-}
-
-export function prepareDeliveryNotePrintWindow() {
-  return window.open("", "_blank", "noopener,noreferrer,width=960,height=720");
-}
-
-export async function printDeliveryNote(sale: SaleDetail, options?: DeliveryNoteOptions) {
+export function downloadDeliveryNotePdf(sale: SaleDetail) {
   const payload = (sale.ticketPayload ?? {}) as {
     businessName?: string;
     businessAddress?: string;
@@ -167,15 +151,5 @@ export async function printDeliveryNote(sale: SaleDetail, options?: DeliveryNote
   line(PAGE_MARGIN, right, y, 200);
   line(PAGE_MARGIN, right, y + 8, 230);
   y += 18;
-  const blob = pdf.output("blob");
-  const url = URL.createObjectURL(blob);
-  const opened = openPreview(url, options?.printWindow);
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  if (!opened) {
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `remito-${remittanceNumber}.pdf`;
-    link.click();
-  }
-  return opened;
+  pdf.save(`remito-${remittanceNumber}.pdf`);
 }

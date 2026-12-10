@@ -20,6 +20,7 @@ export const getProducts = asyncHandler(async (req: Request, res: Response) => {
     limit: req.query.limit ? Number(req.query.limit) : 10,
     category: req.query.category as string | undefined,
     search: req.query.search as string | undefined,
+    barcode: req.query.barcode as string | undefined,
   });
 
   res.status(200).json(result);

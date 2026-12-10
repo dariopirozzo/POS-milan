@@ -4,8 +4,6 @@ import { InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
 
 import { useProductCategories } from "@/lib/hooks/use-products";
 
-import { matchesBarcode } from "@/lib/api/products";
-
 import {
   Banknote,
   CircleCheck,
@@ -41,9 +39,9 @@ import {
   type SaleInvoiceSelection,
   type SinglePaymentMethod,
 } from "@/lib/api";
-import { getProductByBarcode } from "@/lib/api/products";
+import { getProductsPage, resolveScannedProduct } from "@/lib/api/products";
 import { useCreateProduct } from "@/lib/hooks/use-products";
-import { cn, formatCurrency, matchesSearchTokens, normalizeSearchText } from "@/lib/utils";
+import { cn, formatCurrency, normalizeSearchText } from "@/lib/utils";
 import { useStore } from "@/store/useStore";
 
 type ProductSearchProps = {
@@ -53,7 +51,7 @@ type ProductSearchProps = {
   cartUnits?: number;
   isCatalogLoading?: boolean;
   isSubmitting?: boolean;
-  onAddProduct: (product: Product) => Promise<void> | void;
+  onAddProduct: (product: Product) => Promise<boolean>;
   onUpdateQuantity: (productId: string, quantity: number) => void;
   onUpdatePrice: (productId: string, price: string) => void;
   onRemove: (productId: string) => void;
@@ -171,6 +169,21 @@ export function ProductSearch({
   const [editingPriceProductId, setEditingPriceProductId] = useState<string | null>(null);
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
   const [isResolvingBarcode, setIsResolvingBarcode] = useState(false);
+  const [remoteSearch, setRemoteSearch] = useState<{ query: string; products: Product[]; offline: boolean } | null>(null);
+  const [searchFailure, setSearchFailure] = useState("");
+  const [scanOffline, setScanOffline] = useState(false);
+
+  useEffect(() => {
+    const query = search.trim();
+    if (!query) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void getProductsPage({ page: 1, limit: 50, search: query }, controller.signal)
+        .then((result) => { setSearchFailure(""); setRemoteSearch({ query, products: result.items, offline: result.offline }); })
+        .catch(() => { if (!controller.signal.aborted) { setRemoteSearch(null); setSearchFailure(query); } });
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [search]);
 
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const lastHandledRef = useRef<{ value: string; at: number } | null>(null);
@@ -208,10 +221,10 @@ export function ProductSearch({
   const handleAddProduct = useCallback(
     async (product: Product) => {
       try {
-        await onAddProduct(product);
+        const added = await onAddProduct(product);
         setSearch("");
         focusScannerInput();
-        return true;
+        return added;
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "No se pudo abrir la caja automáticamente.";
@@ -241,13 +254,23 @@ export function ProductSearch({
       lastHandledRef.current = { value: normalized, at: now };
       focusScannerInput();
 
-      const cachedMatch = products.find(
-        (product) => matchesBarcode(product, normalized),
-      );
-
       setIsResolvingBarcode(true);
-      const matched = cachedMatch ?? (await getProductByBarcode(normalized).catch(() => null));
-      setIsResolvingBarcode(false);
+      let matched: Product | null;
+      try {
+        const result = await resolveScannedProduct(normalized, products);
+        matched = result.product;
+        setScanOffline(result.offline);
+        if (result.offline && !matched) {
+          toast.error("No se pudo consultar el código y no está en la copia local. Intentá de nuevo al recuperar la conexión.");
+          return;
+        }
+        if (result.offline) toast.warning("Sin conexión al catálogo: se usa el stock guardado en este dispositivo, que puede estar desactualizado.");
+      } catch {
+        toast.error("No se pudo consultar el producto. Intentá de nuevo.");
+        return;
+      } finally {
+        setIsResolvingBarcode(false);
+      }
 
       if (!matched) {
         openCreateFromScanModal(normalized);
@@ -269,7 +292,7 @@ export function ProductSearch({
   );
 
   useEffect(() => {
-    if (!pendingBarcodeScan || isCatalogLoading || isResolvingBarcode || showInvoiceDialog) {
+    if (!pendingBarcodeScan || isResolvingBarcode || showInvoiceDialog) {
       return;
     }
 
@@ -279,7 +302,7 @@ export function ProductSearch({
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [clearPendingBarcodeScan, isCatalogLoading, isResolvingBarcode, pendingBarcodeScan, processConfirmedBarcode, showInvoiceDialog]);
+  }, [clearPendingBarcodeScan, isResolvingBarcode, pendingBarcodeScan, processConfirmedBarcode, showInvoiceDialog]);
 
   const visibleProducts = useMemo(() => {
     const query = normalizeSearchText(search);
@@ -288,11 +311,10 @@ export function ProductSearch({
       return [];
     }
 
-    return products
-      .filter((product) => {
-        return matchesSearchTokens(query, product.name, product.barcode ?? "", ...(product.alternateBarcodes ?? []));
-      });
-  }, [products, search]);
+    if (remoteSearch?.query === search.trim()) return remoteSearch.products;
+
+    return [];
+  }, [search, remoteSearch]);
 
   const mixedBreakdown = useMemo(
     () =>
@@ -485,8 +507,11 @@ export function ProductSearch({
             {isCatalogLoading || isResolvingBarcode ? (
               <div className="flex items-center gap-2 px-2 text-sm text-[var(--muted)]" role="status">
                 <Spinner size="sm" className="text-[var(--primary-strong)]" />
-                {isResolvingBarcode ? "Buscando el código en el catálogo…" : "Preparando el catálogo para escanear…"}
+                {isResolvingBarcode ? "Buscando el código en el catálogo…" : "Actualizando la copia del catálogo en segundo plano…"}
               </div>
+            ) : null}
+            {scanOffline || (remoteSearch?.query === search.trim() && remoteSearch.offline) ? (
+              <p className="px-2 text-sm text-[var(--danger)]" role="status">Se usa la copia local: el stock puede estar desactualizado.</p>
             ) : null}
 
             {search.trim() ? (
@@ -500,7 +525,6 @@ export function ProductSearch({
                       <button
                         type="button"
                         key={product.id}
-                        disabled={product.stock <= 0}
                         onClick={() => {
                           void handleAddProduct(product);
                         }}
@@ -543,7 +567,9 @@ export function ProductSearch({
                       </button>
                     ))}
                   </div>
-                ) : isCatalogLoading || isResolvingBarcode ? (
+                ) : searchFailure === search.trim() ? (
+                  <div className="px-4 py-3 text-sm text-[var(--danger)]">No se pudo buscar el producto. Intentá de nuevo.</div>
+                ) : remoteSearch?.query !== search.trim() || isResolvingBarcode ? (
                   <div className="px-4 py-3 text-sm text-[var(--muted)]">Buscando productos…</div>
                 ) : (
                   <div className="rounded-[18px] border border-dashed border-[var(--border)] bg-[var(--background)] px-4 py-3 text-sm text-[var(--muted)]">

@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
 import { Boxes, Pencil, Trash2 } from "lucide-react";
 
@@ -18,19 +17,20 @@ import {
 import type { Product } from "@/lib/api";
 import { formatCurrency } from "@/lib/utils";
 
-const PAGE_SIZE = 25;
+export const PRODUCT_TABLE_PAGE_SIZE = 25;
 
 type ProductTableProps = {
   products: Product[];
+  page: number;
+  total: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
   onDelete: (id: string) => void;
 };
 
-export function ProductTable({ products, onDelete }: ProductTableProps) {
-  const [requestedPage, setPage] = useState(1);
-  const pageCount = Math.max(1, Math.ceil(products.length / PAGE_SIZE));
-  const page = Math.min(requestedPage, pageCount);
-  const start = (page - 1) * PAGE_SIZE;
-  const visibleProducts = products.slice(start, start + PAGE_SIZE);
+export function ProductTable({ products, page, total, totalPages, onPageChange, onDelete }: ProductTableProps) {
+  const pageCount = Math.max(1, totalPages);
+  const start = (page - 1) * PRODUCT_TABLE_PAGE_SIZE;
 
   const categoryLabel = (category?: string) => {
     return category?.trim() || "SIN RUBRO";
@@ -47,7 +47,7 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
             <CardTitle>Lista de productos</CardTitle>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Badge variant="outline" tooltip="Cantidad de productos que coinciden con la búsqueda y los filtros actuales.">{products.length} resultados</Badge>
+            <Badge variant="outline" tooltip="Cantidad de productos que coinciden con la búsqueda y los filtros actuales.">{total} resultados</Badge>
             
           </div>
         </div>
@@ -67,7 +67,7 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visibleProducts.length ? visibleProducts.map((product) => {
+              {products.length ? products.map((product) => {
                 const lowStock = product.stock < (product.minimumStock ?? 10);
 
                 return (
@@ -129,11 +129,11 @@ export function ProductTable({ products, onDelete }: ProductTableProps) {
         {pageCount > 1 && (
           <nav aria-label="Páginas de productos" className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <span aria-live="polite" className="text-sm text-[var(--muted)]">
-              Página {page} de {pageCount} · {start + 1}–{start + visibleProducts.length} de {products.length}
+              Página {page} de {pageCount} · {start + 1}–{start + products.length} de {total}
             </span>
             <div className="flex gap-2">
-              <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Anterior</Button>
-              <Button variant="outline" disabled={page === pageCount} onClick={() => setPage(page + 1)}>Siguiente</Button>
+              <Button variant="outline" disabled={page === 1} onClick={() => onPageChange(page - 1)}>Anterior</Button>
+              <Button variant="outline" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}>Siguiente</Button>
             </div>
           </nav>
         )}

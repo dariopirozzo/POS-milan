@@ -1,6 +1,6 @@
 import { ArcaAttempt } from '../models/ArcaAttempt';
 import mongoose from 'mongoose';
-import { afipBillingService } from './afip-billing.service';
+import { afipBillingService, canCreditInvoice, creditNoteOperationKey } from './afip-billing.service';
 import type { ArcaSalesOrigin } from './arca-client';
 import { Business, type IBusiness } from '../models/Business';
 import { CashRegisterSession, type ICashRegisterSession } from '../models/CashRegisterSession';
@@ -70,6 +70,7 @@ type SaleItemPayload = {
   productId: string;
   productName: string;
   quantity: number;
+  stockDeducted?: number;
   price: number;
   barcode?: string | null;
   vatTreatment?: VatTreatment | null;
@@ -450,13 +451,10 @@ export class SalesService {
             {
               _id: item.productId,
               businessId,
-              stock: { $gte: item.quantity },
             },
+            [{ $set: { stock: { $max: [0, { $subtract: [{ $ifNull: ['$stock', 0] }, item.quantity] }] } } }],
             {
-              $inc: { stock: -item.quantity },
-            },
-            {
-              new: true,
+              new: false,
             },
           );
 
@@ -467,32 +465,7 @@ export class SalesService {
       const product = await productQuery;
 
       if (!product) {
-        const existingProductQuery = Product.findOne({
-          _id: item.productId,
-          businessId,
-        });
-
-        if (session) {
-          existingProductQuery.session(session);
-        }
-
-        const existingProduct = await existingProductQuery;
-
-        if (!existingProduct) {
-          throw new AppError(`El producto ya no existe: ${item.productId}`, 404);
-        }
-
-        throw new AppError(
-          `Stock insuficiente para ${existingProduct.name}. Disponible: ${existingProduct.stock}, solicitado: ${item.quantity}.`,
-          400,
-        );
-      }
-
-      if (shouldDeferOperationalImpact && product.stock < item.quantity) {
-        throw new AppError(
-          `Stock insuficiente para ${product.name}. Disponible: ${product.stock}, solicitado: ${item.quantity}.`,
-          400,
-        );
+        throw new AppError(`El producto ya no existe: ${item.productId}`, 404);
       }
 
       const resolvedPrice = item.price ?? product.price;
@@ -502,6 +475,7 @@ export class SalesService {
         productId: String(product._id),
         productName: product.name,
         quantity: item.quantity,
+        stockDeducted: shouldDeferOperationalImpact ? 0 : Math.min(Math.max(0, product.stock), item.quantity),
         price: resolvedPrice,
         barcode: product.barcode ?? null,
         vatTreatment: product.vatTreatment ?? null,
@@ -615,6 +589,7 @@ export class SalesService {
         productId: item.productId,
         productName: item.productName,
         quantity: item.quantity,
+        stockDeducted: item.stockDeducted,
         price: item.price,
         vatTreatment: item.vatTreatment,
       })),
@@ -623,11 +598,11 @@ export class SalesService {
 
     if (!shouldDeferOperationalImpact) {
       await StockMovement.insertMany(
-        saleItemsPayload.map((item) => ({
+        saleItemsPayload.filter((item) => (item.stockDeducted ?? 0) > 0).map((item) => ({
           productId: item.productId,
           businessId,
           type: 'OUT',
-          quantity: item.quantity,
+          quantity: item.stockDeducted,
           reason: 'SALE',
         })),
         session ? { session } : {},
@@ -737,53 +712,32 @@ export class SalesService {
     }
 
     const items = await salesRepository.getSaleItems(saleId, session);
+    const stockMovements: Array<{ productId: unknown; businessId: string; type: 'OUT'; quantity: number; reason: 'SALE' }> = [];
 
     for (const item of items) {
       const product = await Product.findOneAndUpdate(
         {
           _id: item.productId,
           businessId,
-          stock: { $gte: item.quantity },
         },
+        [{ $set: { stock: { $max: [0, { $subtract: [{ $ifNull: ['$stock', 0] }, item.quantity] }] } } }],
         {
-          $inc: { stock: -item.quantity },
-        },
-        {
-          new: true,
+          new: false,
           ...(session ? { session } : {}),
         },
       );
 
       if (!product) {
-        const existingProductQuery = Product.findOne({
-          _id: item.productId,
-          businessId,
-        });
-
-        if (session) {
-          existingProductQuery.session(session);
-        }
-
-        const existingProduct = await existingProductQuery;
-
-        throw new AppError(
-          existingProduct
-            ? `Factura emitida, pero no se pudo confirmar la venta por stock insuficiente para ${existingProduct.name}. Disponible: ${existingProduct.stock}, solicitado: ${item.quantity}.`
-            : 'Factura emitida, pero no se pudo confirmar la venta porque un producto ya no existe.',
-          409,
-        );
+        throw new AppError('Factura emitida, pero no se pudo confirmar la venta porque un producto ya no existe.', 409);
       }
+      item.stockDeducted = Math.min(Math.max(0, product.stock), item.quantity);
+      await item.save(session ? { session } : undefined);
+      if (item.stockDeducted > 0) stockMovements.push({ productId: item.productId, businessId, type: 'OUT', quantity: item.stockDeducted, reason: 'SALE' });
     }
 
-    if (items.length) {
+    if (stockMovements.length) {
       await StockMovement.insertMany(
-        items.map((item) => ({
-          productId: item.productId,
-          businessId,
-          type: 'OUT',
-          quantity: item.quantity,
-          reason: 'SALE',
-        })),
+        stockMovements,
         session ? { session } : {},
       );
     }
@@ -1112,6 +1066,23 @@ export class SalesService {
     return this.retrySaleBilling(businessId, saleId, selection ?? defaultSelection);
   }
 
+  async issueCreditNote(businessId: string, saleId: string, reason: string) {
+    const sale = await salesRepository.getSaleDocument(businessId, saleId);
+    if (!sale) throw new AppError('Venta no encontrada', 404);
+    if (!canCreditInvoice(sale.fiscalInvoice)) {
+      throw new AppError('La venta debe tener una factura autorizada por ARCA', 400);
+    }
+    const canonicalSaleId = String(sale._id);
+    const operationKey = creditNoteOperationKey(canonicalSaleId);
+    const approved = await ArcaAttempt.exists({ operationKey, state: 'approved' });
+    if (!approved) {
+      const business = await Business.findById(businessId);
+      if (!business) throw new AppError('Comercio no encontrado', 404);
+      await afipBillingService.createCreditNote(business, canonicalSaleId, sale.fiscalInvoice, reason);
+    }
+    return this.getSaleDetail(businessId, saleId);
+  }
+
   async listSales(businessId: string, limit = 100, ids?: mongoose.Types.ObjectId[]) {
     const rows = await salesRepository.listSales(businessId, limit, ids);
     const sessionIds = rows
@@ -1159,10 +1130,14 @@ export class SalesService {
       throw new AppError('Venta no encontrada', 404);
     }
 
-    const [items, cashRegisterSession] = await Promise.all([
+    const [items, cashRegisterSession, creditNoteAttempt] = await Promise.all([
       salesRepository.getSaleItems(saleId),
       sale.cashRegisterSessionId
         ? CashRegisterSession.findOne({ _id: sale.cashRegisterSessionId, businessId })
+        : null,
+      canCreditInvoice(sale.fiscalInvoice)
+        ? ArcaAttempt.findOne({ operationKey: creditNoteOperationKey(String(sale._id)), current: true })
+            .select('invoice creditNoteReason state').lean()
         : null,
     ]);
     const sellerUserId = sale.createdByUserId
@@ -1215,6 +1190,11 @@ export class SalesService {
       ),
       billingError: sale.billingError ?? null,
       fiscalInvoice: (sale.fiscalInvoice as FiscalInvoice | null | undefined) ?? null,
+      creditNote: creditNoteAttempt?.invoice
+        ? { ...creditNoteAttempt.invoice, reason: creditNoteAttempt.creditNoteReason ?? '' }
+        : null,
+      creditNotePending: creditNoteAttempt?.state === 'pending',
+      creditNoteReason: creditNoteAttempt?.creditNoteReason,
       soldBy: mapUserSummary(sellerUser),
       customer: mapCustomerSnapshot(sale.customerSnapshot ?? null),
       cashRegisterSession: cashRegisterSession ? mapSessionSummary(cashRegisterSession) : null,
@@ -1316,20 +1296,21 @@ export class SalesService {
       }
 
       if (items.length) {
-        for (const item of items) {
+        const restoredItems = items.map((item) => ({ item, quantity: item.stockDeducted ?? (sale.status === 'pending_billing' ? 0 : item.quantity) })).filter(({ quantity }) => quantity > 0);
+        for (const { item, quantity } of restoredItems) {
           await Product.updateOne(
             { _id: item.productId, businessId },
-            { $inc: { stock: item.quantity } },
+            { $inc: { stock: quantity } },
             { session },
           );
         }
 
-        await StockMovement.insertMany(
-          items.map((item) => ({
+        if (restoredItems.length) await StockMovement.insertMany(
+          restoredItems.map(({ item, quantity }) => ({
             productId: item.productId,
             businessId,
             type: 'IN',
-            quantity: item.quantity,
+            quantity,
             reason: 'ADJUSTMENT',
           })),
           { session },

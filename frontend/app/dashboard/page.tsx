@@ -4,7 +4,6 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowRight,
-  Banknote,
   Boxes,
   ChartNoAxesCombined,
   CircleDollarSign,
@@ -94,7 +93,11 @@ function MetricCard({ label, value, helper, icon: Icon, tone }: MetricCardProps)
 }
 
 export default function DashboardPage() {
-  const { data, isLoading, isError } = useDashboardAnalytics();
+  const { today, month, salesByDay, lowStock, cashRegister, rankings } = useDashboardAnalytics();
+  const ranking = rankings.data?.status === "ready" ? rankings.data : undefined;
+  const rankingError = rankings.isError || rankings.data?.status === "error";
+  const unavailable = (error: boolean) => error ? "No disponible" : "Cargando...";
+  const session = cashRegister.data?.currentSession;
 
   return (
     <AppShell
@@ -102,11 +105,6 @@ export default function DashboardPage() {
       title="Panel general"
       subtitle="Una vista clara de lo que está pasando hoy en Milan"
     >
-      {isLoading ? (
-        <Card><LoadingState label="Actualizando tus indicadores..." /></Card>
-      ) : null}
-
-      {!isLoading && data ? (
         <div className="space-y-5">
           <Card className="relative overflow-hidden border-0 bg-[var(--primary-strong)] text-white ring-0">
             <CardContent className="relative p-6 sm:p-8">
@@ -114,21 +112,18 @@ export default function DashboardPage() {
                 <div>
                   <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 backdrop-blur">
                     <Sparkles className="h-4 w-4" />
-                    Rendimiento de hoy
+                    Rendimiento de la caja
                   </div>
                   <p className="mt-5 text-sm font-medium text-white/70">Ventas acumuladas</p>
                   <p className="mt-1 text-4xl font-bold tracking-tight sm:text-5xl">
-                    {formatCurrency(data.metrics.todaySales)}
+                    {cashRegister.data ? session ? formatCurrency(session.salesTotal) : "Sin caja abierta" : unavailable(cashRegister.isError)}
                   </p>
                   <div className="mt-6 flex flex-wrap gap-2">
-                    <Tooltip content="Cantidad de operaciones de venta completadas durante el día de hoy."><span className="rounded-full bg-white/12 px-3 py-1.5 text-xs text-white/85">
-                      {quantityFormatter.format(data.metrics.salesCountToday)} ventas
+                    <Tooltip content="Cantidad de ventas completadas durante la sesión de caja abierta."><span className="rounded-full bg-white/12 px-3 py-1.5 text-xs text-white/85">
+                      {cashRegister.data ? session ? `${quantityFormatter.format(session.salesCount)} ventas` : "Sin ventas de caja activa" : unavailable(cashRegister.isError)}
                     </span></Tooltip>
-                    <Tooltip content="Importe promedio de las ventas completadas hoy: total vendido dividido por cantidad de ventas."><span className="rounded-full bg-white/12 px-3 py-1.5 text-xs text-white/85">
-                      Ticket promedio {formatCurrency(data.metrics.averageTicket)}
-                    </span></Tooltip>
-                    <Tooltip content={data.metrics.hasOpenCashRegister ? "Hay una sesión de caja activa recibiendo las operaciones actuales." : "No hay una sesión de caja abierta en este momento."}><span className="rounded-full bg-white/12 px-3 py-1.5 text-xs text-white/85">
-                      Caja {data.metrics.hasOpenCashRegister ? "abierta" : "cerrada"}
+                    <Tooltip content={cashRegister.data?.currentSession ? "Hay una sesión de caja activa recibiendo las operaciones actuales." : "Estado de la sesión de caja."}><span className="rounded-full bg-white/12 px-3 py-1.5 text-xs text-white/85">
+                      {cashRegister.data ? `Caja ${cashRegister.data.currentSession ? "abierta" : "cerrada"}` : unavailable(cashRegister.isError)}
                     </span></Tooltip>
                   </div>
                 </div>
@@ -157,31 +152,24 @@ export default function DashboardPage() {
                 Resumen del negocio
               </h2>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <MetricCard
                 label="Ventas del mes"
-                value={formatCurrency(data.metrics.monthSales)}
+                value={month.data ? formatCurrency(month.data.total) : unavailable(month.isError)}
                 helper="Facturación acumulada"
                 icon={CircleDollarSign}
                 tone="coffee"
               />
               <MetricCard
-                label="Periodo de caja"
-                value={formatCurrency(data.metrics.cashPeriodSales)}
-                helper={data.metrics.hasOpenCashRegister ? "Caja operativa" : "Sin caja abierta"}
-                icon={Banknote}
-                tone="eucalyptus"
-              />
-              <MetricCard
                 label="Stock bajo"
-                value={quantityFormatter.format(data.metrics.lowStockProducts)}
-                helper={data.metrics.lowStockProducts === 1 ? "Producto para reponer" : "Productos para reponer"}
+                value={lowStock.data ? quantityFormatter.format(lowStock.data.count) : unavailable(lowStock.isError)}
+                helper={lowStock.data?.count === 1 ? "Producto para reponer" : "Productos para reponer"}
                 icon={AlertTriangle}
                 tone="cream"
               />
               <MetricCard
                 label="Unidades vendidas"
-                value={quantityFormatter.format(data.metrics.productsSoldToday)}
+                value={today.data ? quantityFormatter.format(today.data.itemsSold) : unavailable(today.isError)}
                 helper="Productos vendidos hoy"
                 icon={PackageCheck}
                 tone="peach"
@@ -201,9 +189,13 @@ export default function DashboardPage() {
                 </span>
               </CardHeader>
               <CardContent>
-                <div className="relative h-64 min-w-0 sm:h-80">
-                  <SalesLineChart labels={data.salesByDay.map((entry) => entry.day)} values={data.salesByDay.map((entry) => entry.amount)} />
-                </div>
+                {salesByDay.data ? (
+                  <div className="relative h-64 min-w-0 sm:h-80">
+                    <SalesLineChart labels={salesByDay.data.map((entry) => entry.day)} values={salesByDay.data.map((entry) => entry.amount)} />
+                  </div>
+                ) : salesByDay.isError ? (
+                  <p className="p-6 text-sm text-[var(--danger)]">No se pudo cargar la evolución de ventas.</p>
+                ) : <LoadingState label="Cargando evolución de ventas..." />}
               </CardContent>
             </Card>
 
@@ -218,11 +210,13 @@ export default function DashboardPage() {
                 </span>
               </CardHeader>
               <CardContent>
-                {data.topProducts.length > 0 ? (
+                {ranking && (ranking.refreshError || rankings.isError) ? <p className="mb-3 text-sm text-[var(--danger)]">No se pudo actualizar el ranking; se muestra la última versión disponible.</p> : null}
+                {ranking?.refreshing ? <p className="mb-3 text-sm text-[var(--muted)]">Actualizando ranking...</p> : null}
+                {ranking && ranking.top.length > 0 ? (
                   <div className="relative h-64 min-w-0 sm:h-80">
-                    <TopProductsChart labels={data.topProducts.map((entry) => entry.product)} values={data.topProducts.map((entry) => entry.amount)} />
+                    <TopProductsChart labels={ranking.top.map((entry) => entry.name)} values={ranking.top.map((entry) => entry.quantitySold)} />
                   </div>
-                ) : (
+                ) : ranking ? (
                   <div className="flex h-80 flex-col items-center justify-center text-center">
                     <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f2f5f4] text-[var(--muted)]">
                       <Boxes className="h-6 w-6" />
@@ -230,7 +224,9 @@ export default function DashboardPage() {
                     <p className="mt-4 text-sm font-semibold">Todavía no hay ventas</p>
                     <p className="mt-1 max-w-52 text-xs leading-5 text-[var(--muted)]">Los productos más vendidos aparecerán acá.</p>
                   </div>
-                )}
+                ) : rankingError ? (
+                  <p className="p-6 text-sm text-[var(--danger)]">No se pudo cargar el ranking. Se volverá a intentar.</p>
+                ) : <LoadingState label="Calculando productos destacados..." />}
               </CardContent>
             </Card>
           </div>
@@ -243,7 +239,9 @@ export default function DashboardPage() {
                 </span>
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.13em] text-[var(--muted)]">Más vendido</p>
-                  <p className="mt-1 font-semibold text-[var(--foreground)] [overflow-wrap:anywhere]">{data.metrics.topSellingProduct}</p>
+                  <p className="mt-1 font-semibold text-[var(--foreground)] [overflow-wrap:anywhere]">
+                    {ranking ? ranking.top[0]?.name ?? "Todavía no hay ventas" : unavailable(rankingError)}
+                  </p>
                 </div>
               </div>
               <Button asChild variant="outline" size="sm">
@@ -252,16 +250,6 @@ export default function DashboardPage() {
             </CardContent>
           </Card>
         </div>
-      ) : null}
-
-      {isError && !data ? (
-        <Card className="border-[#f1d6da] bg-[#fff7f8]">
-          <CardContent className="flex items-center gap-3 p-6 text-sm text-[var(--danger)]">
-            <AlertTriangle className="h-5 w-5 shrink-0" />
-            No se pudieron cargar los datos del panel desde la API.
-          </CardContent>
-        </Card>
-      ) : null}
     </AppShell>
   );
 }

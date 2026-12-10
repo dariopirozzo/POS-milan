@@ -8,8 +8,10 @@ import {
   updateProductCategory,
   deleteProduct,
   getProducts,
+  getProductsPage,
   getProductCategories,
   type Product,
+  type ProductPageOptions,
   type CreateProductInput,
   updateProduct,
 } from "@/lib/api";
@@ -18,6 +20,14 @@ export function useProducts() {
   return useQuery<Product[]>({
     queryKey: ["products"],
     queryFn: ({ signal }) => getProducts(signal),
+  });
+}
+
+export function useProductsPage(options: ProductPageOptions, enabled = true) {
+  return useQuery({
+    queryKey: ["products", "page", options],
+    queryFn: ({ signal }) => getProductsPage(options, signal),
+    enabled,
   });
 }
 

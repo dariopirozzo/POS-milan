@@ -39,6 +39,16 @@ PORT=4000
 CORS_ORIGIN=http://localhost:3002
 ```
 
+## Rankings de Inicio
+
+Los rankings se guardan por negocio en `dashboardrankings` y se recalculan en
+segundo plano cuando se consulta el panel y la versión guardada tiene más de cinco
+minutos. El panel consulta periódicamente, por lo que ventas, cambios de producto
+e importaciones se reflejan en la siguiente actualización. Durante el primer
+cálculo se indica que el ranking está en preparación; si falla una actualización,
+se conserva la versión anterior y se informa el error. El cálculo excluye notas
+de crédito. Los demás indicadores se cargan independientemente.
+
 ## Facturación directa con ARCA
 
 El backend usa `@arcasdk/core` para conectarse a WSAA y WSFEv1. Los tickets

@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   getBusinessAlerts,
+  getDashboardRankings,
+  getLowStockCount,
   getPriceRecommendations,
   getProfitProducts,
   getSalesInsightsByRange,
@@ -50,6 +52,8 @@ const salesInsightsByRangeSchema = z.object({
 router.use(authMiddleware);
 
 router.get('/top-products', validate(withLimitQuerySchema), getTopProducts);
+router.get('/dashboard-rankings', validate(noInputSchema), getDashboardRankings);
+router.get('/low-stock-count', validate(noInputSchema), getLowStockCount);
 router.get('/sales-today', validate(noInputSchema), getSalesToday);
 router.get('/sales-month', validate(noInputSchema), getSalesMonth);
 router.get('/sales-by-day', validate(salesByDayQuerySchema), getSalesByDay);

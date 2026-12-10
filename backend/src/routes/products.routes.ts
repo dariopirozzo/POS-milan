@@ -50,6 +50,7 @@ const listProductsSchema = z.object({
     limit: z.string().regex(/^\d+$/).optional(),
     category: z.string().optional(),
     search: z.string().optional(),
+    barcode: z.string().optional(),
   }),
 });
 

@@ -51,6 +51,12 @@ export const deleteSale = asyncHandler(async (req: Request, res: Response) => {
   res.status(204).send();
 });
 
+export const issueCreditNote = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId } = assertUserBusiness(req);
+  const sale = await salesService.issueCreditNote(businessId, req.params.id, req.body.reason);
+  res.json(sale);
+});
+
 export const recordAccountReceipt = asyncHandler(async (req: Request, res: Response) => {
   const { businessId, userId } = assertUserBusiness(req);
   res.json(await salesService.recordAccountReceipt(businessId, userId, req.params.id, req.body));
@@ -64,4 +70,9 @@ export const listSalesHistory = asyncHandler(async (req: Request, res: Response)
 
 export const getHistoricalSale = asyncHandler(async (req: Request, res: Response) => {
   res.json(await salesHistoryService.getLegacy(assertUserBusiness(req).businessId, Number(req.params.id)));
+});
+
+export const issueHistoricalCreditNote = asyncHandler(async (req: Request, res: Response) => {
+  const { businessId } = assertUserBusiness(req);
+  res.json(await salesHistoryService.issueLegacyCreditNote(businessId, Number(req.params.id), req.body.reason));
 });

@@ -23,8 +23,12 @@ export type FiscalInvoice = {
   provider: 'arca';
   issuerCuit?: number;
   issuerName?: string;
+  issuerGrossIncomeRegistration?: string;
+  issuerActivityStartDate?: string;
+  issuerVatLabel?: string;
   netAmount?: number;
   vatAmount?: number;
+  vatBreakdown?: Array<{ rate: number; netAmount: number; vatAmount: number }>;
   fiscalDate?: string;
   legend?: string;
   observations?: Array<{ code?: number; message?: string }>;

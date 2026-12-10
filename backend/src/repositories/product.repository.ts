@@ -6,6 +6,25 @@ interface ProductPaginationOptions {
   limit: number;
   category?: string;
   search?: string;
+  barcode?: string;
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function searchTokenPattern(token: string) {
+  const variants: Record<string, string> = {
+    a: 'aáàâäãåā', e: 'eéèêëē', i: 'iíìîïī', o: 'oóòôöõō',
+    u: 'uúùûüū', n: 'nñ', c: 'cç',
+  };
+  return Array.from(token.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())
+    .map(character => `${variants[character] ? `[${variants[character]}]` : escapeRegex(character)}\\p{M}*`)
+    .join('');
+}
+
+function barcodePattern(value: string) {
+  return new RegExp(`^\\s*${Array.from(value.replace(/\s+/g, '')).map(escapeRegex).join('\\s*')}\\s*$`, 'i');
 }
 
 interface CreateProductData {
@@ -41,7 +60,7 @@ interface UpdateProductData {
 
 export class ProductRepository {
   async listByBusiness(businessId: string, options: ProductPaginationOptions) {
-    const { page, limit, category, search } = options;
+    const { page, limit, category, search, barcode } = options;
     const skip = (page - 1) * limit;
 
     const query: FilterQuery<IProduct> = {
@@ -49,16 +68,33 @@ export class ProductRepository {
     };
 
     if (category) {
-      query.category = category;
+      const exactCategory = new RegExp(`^\\s*${escapeRegex(category)}\\s*$`);
+      query.$and = [{ $or: category === 'SIN RUBRO'
+        ? [{ category: exactCategory }, { category: null }, { category: /^\s*$/ }]
+        : [{ category: exactCategory }] }];
     }
 
-    if (search) {
-      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      query.$or = [
-        { name: { $regex: escapedSearch, $options: 'i' } },
-        { alternateBarcodes: { $regex: `^${escapedSearch}$`, $options: 'i' } },
-        { barcode: { $regex: `^${escapedSearch}$`, $options: 'i' } },
-      ];
+    if (barcode?.trim()) {
+      const exactBarcode = barcodePattern(barcode);
+      query.$and = [...(query.$and ?? []), { $or: [{ barcode: exactBarcode }, { alternateBarcodes: exactBarcode }] }];
+    }
+
+    if (search?.trim()) {
+      const tokens = search.trim().split(/\s+/);
+      const fieldsMatch = tokens.map(token => {
+        const pattern = searchTokenPattern(token);
+        const fallbackMatches = new RegExp(pattern, 'iu').test('SIN RUBRO');
+        return { $or: [
+          { name: { $regex: pattern, $options: 'i' } },
+          { supplier: { $regex: pattern, $options: 'i' } },
+          { category: { $regex: pattern, $options: 'i' } },
+          ...(fallbackMatches ? [{ category: null }, { category: /^\s*$/ }] : []),
+        ] };
+      });
+      const exactBarcode = barcodePattern(search);
+      query.$and = [...(query.$and ?? []), { $or: [
+        { barcode: exactBarcode }, { alternateBarcodes: exactBarcode }, { $and: fieldsMatch },
+      ] }];
     }
 
     const [items, total] = await Promise.all([

@@ -9,7 +9,7 @@ import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
 import { ProductForm } from "@/components/products/product-form";
-import { ProductTable } from "@/components/products/product-table";
+import { PRODUCT_TABLE_PAGE_SIZE, ProductTable } from "@/components/products/product-table";
 import { PriceUpdateModal } from "@/components/products/price-update-modal";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalPanel } from "@/components/ui/modal";
@@ -24,10 +24,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useCreateProduct, useDeleteProduct, useProducts, useUpdateProduct, useProductCategories } from "@/lib/hooks/use-products";
+import { useCreateProduct, useDeleteProduct, useProducts, useProductsPage, useUpdateProduct, useProductCategories } from "@/lib/hooks/use-products";
 import { type CreateProductInput, type Product } from "@/lib/api";
 import { useUsbBarcodeScanner } from "@/lib/hooks/use-usb-barcode-scanner";
-import { matchesSearchTokens } from "@/lib/utils";
 import { useStore } from "@/store/useStore";
 
 type ScannerProductModalState =
@@ -64,8 +63,18 @@ export default function ProductsPage() {
   const updateProduct = useUpdateProduct();
   const deleteProduct = useDeleteProduct();
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [priceUpdateOpen, setPriceUpdateOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const pageQuery = useProductsPage({
+    page,
+    limit: PRODUCT_TABLE_PAGE_SIZE,
+    search: debouncedSearch,
+    category: categoryFilter === "all" ? undefined : categoryFilter,
+  }, search.trim() === debouncedSearch);
+  const pageData = pageQuery.data;
+  const pageLoading = search.trim() !== debouncedSearch || pageQuery.isLoading || pageQuery.isFetching;
   const [lowStockModalOpen, setLowStockModalOpen] = useState(false);
   const [lowStockSearch, setLowStockSearch] = useState("");
   const [attentionTab, setAttentionTab] = useState<"warning" | "out_of_stock">("warning");
@@ -73,6 +82,11 @@ export default function ProductsPage() {
   const queuePendingBarcodeScan = useStore((state) => state.queuePendingBarcodeScan);
   const clearPendingBarcodeScan = useStore((state) => state.clearPendingBarcodeScan);
   const announcedScanIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useUsbBarcodeScanner({
     enabled: !priceUpdateOpen,
@@ -91,6 +105,7 @@ export default function ProductsPage() {
   const handleDelete = async (id: string) => {
     try {
       await deleteProduct.mutateAsync(id);
+      if (pageData?.items.length === 1 && pageData.page > 1) setPage(pageData.page - 1);
       toast.success("Producto eliminado");
     } catch {
       toast.error("No se pudo eliminar el producto");
@@ -228,31 +243,12 @@ export default function ProductsPage() {
     return [...options.entries()].sort((a, b) => a[1].localeCompare(b[1], "es"));
   }, [products, categories]);
 
-  const filteredProducts = useMemo(() => {
-    return (products ?? []).filter((product) => {
-      const category = product.category?.trim() || "SIN RUBRO";
-      const matchesCategory = categoryFilter === "all" || category === categoryFilter;
-
-      if (!matchesCategory) {
-        return false;
-      }
-
-      if (!search.trim()) {
-        return true;
-      }
-
-      return matchesBarcode(product, search.trim()) || matchesSearchTokens(
-        search, product.name, product.supplier ?? "", category, categoryLabel(category),
-      );
-    });
-  }, [categoryFilter, products, search]);
-
   return (
     <AppShell
       title="Productos"
       subtitle="Catálogo, precios y control de stock en una sola vista"
       headerVariant="products"
-      headerBadge={`${products?.length ?? 0} productos`}
+      headerBadge={products ? `${products.length} productos` : !search.trim() && categoryFilter === "all" && pageData ? `${pageData.total} productos` : "Productos"}
       headerBadgeTooltip="Cantidad total de productos disponibles en el catálogo, sin considerar los filtros de la lista."
     >
       <div className="space-y-4">
@@ -267,7 +263,7 @@ export default function ProductsPage() {
                   <CardDescription>Control de inventario</CardDescription>
                   <CardTitle className="mt-1 text-xl">Productos que necesitan atención</CardTitle>
                   <p className="mt-2 text-sm text-[var(--muted)]">
-                    {lowStockProducts.length} con stock bajo · {outOfStockProducts.length} sin stock
+                    {isLoading ? "Cargando alertas..." : isError && !products ? "No se pudieron cargar las alertas." : `${lowStockProducts.length} con stock bajo · ${outOfStockProducts.length} sin stock`}
                   </p>
                 </div>
               </div>
@@ -284,6 +280,8 @@ export default function ProductsPage() {
                   <Skeleton key={index} className="h-28" />
                 ))}
               </div>
+            ) : isError && !products ? (
+              <p className="p-4 text-sm text-[var(--danger)]">No se pudieron cargar las alertas de stock.</p>
             ) : lowStockProducts.length ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap gap-2">
@@ -368,10 +366,6 @@ export default function ProductsPage() {
           </CardContent>
         </Card>
 
-        {isLoading ? <Skeleton className="h-[520px]" /> : null}
-
-        {products ? (
-          <>
             <Card className="border-[var(--whole-wheat)] bg-[linear-gradient(145deg,#ffffff,var(--peach-soft))]">
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -387,9 +381,9 @@ export default function ProductsPage() {
                   <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--muted)]">
                     <Filter className="h-4 w-4" />
                     <span>
-                      {filteredProducts.length} de {products.length} productos
+                      {pageLoading ? "Buscando productos..." : pageData ? `${pageData.total} resultados` : "Resultados no disponibles"}
                     </span>
-                    <Button type="button" variant="outline" disabled={!products.length} onClick={() => setPriceUpdateOpen(true)}>
+                    <Button type="button" variant="outline" disabled={!products?.length} onClick={() => setPriceUpdateOpen(true)}>
                       <Percent className="h-4 w-4" /> Actualizar precios
                     </Button>
                   </div>
@@ -404,7 +398,7 @@ export default function ProductsPage() {
                       <Input
                         id="product-search"
                         value={search}
-                        onChange={(event) => setSearch(event.target.value)}
+                        onChange={(event) => { setSearch(event.target.value); setPage(1); }}
                         placeholder="Nombre, código o proveedor"
                         className="pl-11"
                       />
@@ -415,7 +409,7 @@ export default function ProductsPage() {
                     <Select
                       id="product-category-filter"
                       value={categoryFilter}
-                      onChange={(event) => setCategoryFilter(event.target.value)}
+                      onChange={(event) => { setCategoryFilter(event.target.value); setPage(1); }}
                     >
                       <option value="all">Todas las categorías</option>
                       {categoryOptions.map(([category, label]) => (
@@ -429,11 +423,11 @@ export default function ProductsPage() {
               </CardContent>
             </Card>
 
-            <ProductTable key={JSON.stringify([search, categoryFilter])} products={filteredProducts} onDelete={handleDelete} />
-          </>
+        {pageData?.offline ? <p className="text-sm text-[var(--muted)]">Sin conexión: se muestra el catálogo guardado en este dispositivo.</p> : null}
+        {pageLoading ? <Skeleton className="h-[520px]" /> : pageData ? (
+          <ProductTable products={pageData.items} page={pageData.page} total={pageData.total} totalPages={pageData.totalPages} onPageChange={setPage} onDelete={handleDelete} />
         ) : null}
-
-        {isError ? (
+        {pageQuery.isError ? (
           <Card className="bg-white/95">
             <CardContent className="p-4 text-sm text-[var(--danger)]">
               Error al cargar productos desde la API.

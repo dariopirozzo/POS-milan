@@ -1,7 +1,11 @@
 import { Types } from 'mongoose';
+import { ArcaAttempt } from '../models/ArcaAttempt';
+import { Business } from '../models/Business';
 import { Sale } from '../models/Sale';
 import { AppError } from '../utils/appError';
 import { roundAmount } from '../utils/sales';
+import { afipBillingService, canCreditInvoice, creditNoteOperationKey } from './afip-billing.service';
+import { withHistoricalSaleLines, type HistoricalSaleLine } from './historical-sale-lines';
 import { salesService } from './sales.service';
 
 const timeZone = 'America/Argentina/Buenos_Aires';
@@ -24,15 +28,12 @@ const receiptLabels: Record<string, string> = {
 
 type LegacyLink = { IdImputacion: number; Tipo: string; Importe: number };
 type LegacyPayment = { Item: number; Tipo: string; Importe: number; Anulado?: boolean };
-type LegacyLine = {
-  Renglon: number; CodArticulo: string; Descripcion?: string; Cantidad: number;
-  ImpUnitario: number; ImpNeto: number; PorIva?: number; ImpInt?: number;
-};
 type LegacySale = {
   _id: Types.ObjectId; IdMovimiento: number; IdEntidad: number; Fecha: string; FechaAlta?: string;
   FechaBaja?: string; UserAlta?: string; Numero: string; Tipo: string; comprobante?: string;
   ImpTotal: number; Signo: number; CAE?: string; VtoCAE?: string;
-  detalle?: LegacyLine[]; imputaciones?: LegacyLink[]; pagosDirectos?: LegacyPayment[];
+  CodigoAFIP?: string | number;
+  detalle?: HistoricalSaleLine[]; imputaciones?: LegacyLink[]; pagosDirectos?: LegacyPayment[];
 };
 
 function db() {
@@ -41,6 +42,34 @@ function db() {
 
 function legacyPaymentLabel(code: string) {
   return receiptLabels[code] ?? code;
+}
+
+function historicalInvoice(sale: LegacySale) {
+  const number = /^(\d{4,5})-?(\d{8})$/.exec(String(sale.Numero ?? '').trim());
+  if (!number || sale.Tipo !== 'F' || sale.Signo !== 1 || !Number(number[1]) || !Number(number[2])) return null;
+  const invoice = {
+    provider: 'arca' as const,
+    pointOfSale: Number(number[1]),
+    voucherNumber: Number(number[2]),
+    voucherType: Number(sale.CodigoAFIP),
+    cae: String(sale.CAE ?? '').trim(),
+    fiscalDate: sale.Fecha,
+    total: roundAmount(sale.ImpTotal),
+  };
+  return canCreditInvoice(invoice) && invoice.total > 0 ? invoice : null;
+}
+
+function findHistoricalSale(businessId: Types.ObjectId, id: number) {
+  return db().collection<LegacySale>('sales').findOne({ businessId, source: 'dsi', IdMovimiento: id });
+}
+
+async function hasLinkedCredit(businessId: Types.ObjectId, sale: LegacySale) {
+  const ids = (sale.imputaciones ?? []).filter(({ Tipo }) => Tipo === 'C').map(({ IdImputacion }) => IdImputacion);
+  if (!ids.length) return false;
+  const notes = await db().collection<LegacySale>('sales').find({
+    businessId, source: 'dsi', IdMovimiento: { $in: ids }, Tipo: 'C',
+  }, { projection: { CAE: 1 } }).toArray();
+  return notes.some(({ CAE }) => /^\d{14}$/.test(String(CAE ?? '').trim()) && Number(CAE) > 0);
 }
 
 async function resolveLegacyReferences(businessId: Types.ObjectId, sales: LegacySale[]) {
@@ -132,27 +161,38 @@ export const salesHistoryService = {
       salesService.listSales(business, limit, keys.filter(key => !key.migrated).map(key => key._id)),
       db().collection<LegacySale>('sales').find({ businessId: owner, source: 'dsi', _id: { $in: keys.filter(key => key.migrated).map(key => key._id) } }).toArray(),
     ]);
-    const refs = await resolveLegacyReferences(owner, importedRows);
+    const [refs, hydrated] = await Promise.all([resolveLegacyReferences(owner, importedRows), withHistoricalSaleLines(importedRows)]);
     const currentMap = new Map(currentRows.map(row => [row.id, row]));
-    const importedMap = new Map(importedRows.map(row => [String(row._id), mapLegacySale(row, refs)]));
+    const importedMap = new Map(hydrated.map(row => [String(row._id), mapLegacySale(row, refs)]));
     const items = keys.map(key => (key.migrated ? importedMap : currentMap).get(String(key._id))).filter(Boolean);
     return { items, total: nativeCount + legacyCount };
   },
 
   async getLegacy(business: string, id: number) {
     const businessId = new Types.ObjectId(business);
-    const raw = await db().collection<LegacySale>('sales').findOne({ businessId, source: 'dsi', IdMovimiento: id });
-    if (!raw) throw new AppError('Comprobante no encontrado', 404);
+    const document = await findHistoricalSale(businessId, id);
+    if (!document) throw new AppError('Comprobante no encontrado', 404);
+    const [raw] = await withHistoricalSaleLines([document]);
     const lines = raw.detalle ?? [];
-    const [refs, products] = await Promise.all([
+    const invoice = historicalInvoice(raw);
+    const [refs, products, attempt, linkedCredit] = await Promise.all([
       resolveLegacyReferences(businessId, [raw]),
       db().collection('products').find({ businessId, dsiId: { $in: lines.map(line => Number(line.CodArticulo)).filter(Number.isFinite) } }, {
         projection: { dsiId: 1, name: 1 },
       }).toArray(),
+      invoice ? ArcaAttempt.findOne({ operationKey: creditNoteOperationKey(String(raw._id)), current: true })
+        .select('invoice creditNoteReason state').lean() : null,
+      invoice ? hasLinkedCredit(businessId, raw) : false,
     ]);
     const names = new Map(products.map(row => [String(row.dsiId), String(row.name)]));
     return {
       ...mapLegacySale(raw, refs),
+      fiscalReference: invoice,
+      canIssueCreditNote: Boolean(invoice && !raw.FechaBaja && !linkedCredit),
+      linkedCredit,
+      creditNote: attempt?.invoice ? { ...attempt.invoice, reason: attempt.creditNoteReason ?? '' } : null,
+      creditNotePending: attempt?.state === 'pending',
+      creditNoteReason: attempt?.creditNoteReason,
       items: lines.map(line => ({
         id: line.Renglon, name: line.Descripcion?.trim() || names.get(line.CodArticulo) || line.CodArticulo,
         barcode: line.CodArticulo, quantity: line.Cantidad, unitNet: line.ImpUnitario,
@@ -169,5 +209,25 @@ export const salesHistoryService = {
         };
       }),
     };
+  },
+
+  async issueLegacyCreditNote(business: string, id: number, reason: string) {
+    const businessId = new Types.ObjectId(business);
+    const sale = await findHistoricalSale(businessId, id);
+    if (!sale) throw new AppError('Comprobante no encontrado', 404);
+    const invoice = historicalInvoice(sale);
+    if (!invoice) throw new AppError('El comprobante debe ser una factura autorizada por ARCA', 400);
+
+    const saleId = String(sale._id);
+    const approved = await ArcaAttempt.exists({ operationKey: creditNoteOperationKey(saleId), state: 'approved' });
+    if (!approved) {
+      if (sale.FechaBaja || await hasLinkedCredit(businessId, sale)) {
+        throw new AppError('La factura está anulada o ya tiene una nota de crédito vinculada en DSI', 409);
+      }
+      const issuer = await Business.findById(businessId);
+      if (!issuer) throw new AppError('Comercio no encontrado', 404);
+      await afipBillingService.createCreditNote(issuer, saleId, invoice, reason);
+    }
+    return this.getLegacy(business, id);
   },
 };

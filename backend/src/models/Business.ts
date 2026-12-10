@@ -5,6 +5,8 @@ export interface IBusiness extends Document {
   address: string;
   taxRate: number;
   arcaCuil?: string;
+  grossIncomeRegistration?: string;
+  activityStartDate?: string;
   barcodeRevision?: number;
   createdAt: Date;
   updatedAt: Date;
@@ -16,6 +18,8 @@ const businessSchema = new Schema<IBusiness>(
     address: { type: String, required: true, trim: true },
     taxRate: { type: Number, required: true, min: 0, default: 21 },
     arcaCuil: { type: String, trim: true },
+    grossIncomeRegistration: { type: String, trim: true },
+    activityStartDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
     barcodeRevision: { type: Number, select: false },
   },
   {

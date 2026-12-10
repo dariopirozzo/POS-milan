@@ -1,3 +1,4 @@
+import { withHistoricalSaleLines } from '../services/historical-sale-lines';
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { customersService } from '../services/customers.service';
@@ -286,7 +287,7 @@ export const getCustomerAccount = asyncHandler(async (req: Request, res: Respons
     itemsBySale.set(saleId, items);
   }
   const dsiItems = new Map<string, Array<{ name: string; quantity: number; price: number; total: number }>>();
-  for (const record of dsiSales) {
+  for (const record of await withHistoricalSaleLines(dsiSales)) {
     dsiItems.set(String(record.IdMovimiento), ((record.detalle ?? []) as Array<Record<string, unknown>>).map(line => ({
       name: String(line.Descripcion ?? line.CodArticulo ?? 'Producto'),
       quantity: Number(line.Cantidad ?? 0),

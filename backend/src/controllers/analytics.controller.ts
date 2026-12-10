@@ -16,6 +16,16 @@ export const getTopProducts = asyncHandler(async (req: Request, res: Response) =
   res.status(200).json(result);
 });
 
+export const getDashboardRankings = asyncHandler(async (req: Request, res: Response) => {
+  const result = await analyticsService.getDashboardRankings(assertUserBusiness(req));
+  res.status(200).json(result);
+});
+
+export const getLowStockCount = asyncHandler(async (req: Request, res: Response) => {
+  const result = await analyticsService.getLowStockCount(assertUserBusiness(req));
+  res.status(200).json(result);
+});
+
 export const getSalesToday = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
   const result = await analyticsService.getSalesToday(businessId);

@@ -12,6 +12,7 @@ interface ArcaAttemptRecord {
   request?: ArcaVoucher;
   sentAt?: Date;
   invoice?: FiscalInvoice;
+  creditNoteReason?: string;
   rejection?: string;
   createdAt: Date;
 }
@@ -24,6 +25,7 @@ const arcaAttemptSchema = new Schema<ArcaAttemptRecord>({
   request: Schema.Types.Mixed,
   sentAt: Date,
   invoice: Schema.Types.Mixed,
+  creditNoteReason: String,
   rejection: String,
 }, { timestamps: true });
 

@@ -5,6 +5,8 @@ import {
   recordAccountReceipt,
   deleteSale,
   getSaleDetail,
+  issueCreditNote,
+  issueHistoricalCreditNote,
   issueFiscalTicket,
   listSales,
   listSalesHistory,
@@ -112,12 +114,21 @@ router.get('/history', validate(listSalesSchema.extend({
     page: z.string().regex(/^[1-9]\d{0,6}$/).optional(),
   }),
 })), listSalesHistory);
-router.get('/history/:id', validate(saleIdParamsSchema.extend({
+const historicalSaleParamsSchema = saleIdParamsSchema.extend({
   params: z.object({ id: z.string().regex(/^\d{1,10}$/) }),
-})), getHistoricalSale);
+});
+const creditNoteBodySchema = z.object({ reason: z.string().trim().min(1).max(250) });
+
+router.get('/history/:id', validate(historicalSaleParamsSchema), getHistoricalSale);
+router.post('/history/:id/credit-note', validate(historicalSaleParamsSchema.extend({
+  body: creditNoteBodySchema,
+})), issueHistoricalCreditNote);
 router.get('/:id', validate(saleIdParamsSchema), getSaleDetail);
 router.delete('/:id', validate(saleIdParamsSchema), deleteSale);
 router.post('/:id/retry-billing', validate(retrySaleBillingSchema), retrySaleBilling);
+router.post('/:id/credit-note', validate(saleIdParamsSchema.extend({
+  body: creditNoteBodySchema,
+})), issueCreditNote);
 router.post('/:id/issue-fiscal-ticket', validate(retrySaleBillingSchema.extend({
   body: z.object({
     invoiceLetter: z.enum(INVOICE_LETTERS).optional(),

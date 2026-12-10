@@ -396,6 +396,9 @@ export function buildSaleTicketHtmlWithOptions(
       ${payload.fiscalInvoice?.issuerName ? `<div class="line">${escapeHtml(payload.fiscalInvoice.issuerName)}</div>` : ''}
       ${payload.businessAddress ? `<div class="line">${escapeHtml(payload.businessAddress.toUpperCase())}</div>` : ''}
       ${payload.businessCuil ? `<div class="line">CUIT NRO.: ${escapeHtml(payload.businessCuil)}</div>` : ''}
+      ${payload.fiscalInvoice?.issuerVatLabel ? `<div class="line">${escapeHtml(payload.fiscalInvoice.issuerVatLabel)}</div>` : ''}
+      ${payload.fiscalInvoice?.issuerGrossIncomeRegistration ? `<div class="line">IIBB: ${escapeHtml(payload.fiscalInvoice.issuerGrossIncomeRegistration)}</div>` : ''}
+      ${payload.fiscalInvoice?.issuerActivityStartDate ? `<div class="line">INICIO DE ACTIVIDADES: ${escapeHtml(formatTicketDate(payload.createdAt, payload.fiscalInvoice.issuerActivityStartDate))}</div>` : ''}
       ${showConsumerLabel ? '<div class="line">A CONSUMIDOR FINAL</div>' : ''}
       ${customerRows}
 
@@ -461,6 +464,10 @@ export function buildSaleTicketHtmlWithOptions(
       }
 
       <div class="center footer-legend">REGIMEN DE TRANSPARENCIA FISCAL AL CONSUMIDOR (LEY 27.743)</div>
+      ${(payload.fiscalInvoice?.voucherType === 1 || payload.fiscalInvoice?.voucherType === 51)
+        ? (payload.fiscalInvoice.vatBreakdown ?? []).map(({ rate, netAmount, vatAmount }) =>
+          `<div class="center">NETO ${escapeHtml(formatTicketAmount(netAmount))} · IVA ${escapeHtml(formatTaxRateLabel(rate))}% ${escapeHtml(formatTicketAmount(vatAmount))}</div>`).join('')
+        : ''}
       <div class="center">${escapeHtml(vatLabel)}: ${escapeHtml(formatTicketAmount(vatAmount))}</div>
 
       ${

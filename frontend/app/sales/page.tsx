@@ -11,14 +11,16 @@ import {
   ReceiptText,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { HistoricalSaleDetail } from "@/components/historical-sale-detail";
 import { ExistingSaleInvoiceDialog } from "@/components/invoice-checkout-dialog";
+import { isCreditableInvoice, SaleCreditNoteButton } from "@/components/sale-credit-note";
 import { getSalesHistory, type SalesHistoryRow } from "@/lib/api/sales-history";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
+import { ThermalSalePrintButton } from "@/components/thermal-sale-print-button";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,14 +40,11 @@ import {
   useSaleDetail,
 } from "@/lib/hooks/use-sales";
 import { isFiscalRecipientRejection } from "@/lib/invoice-checkout";
-import { useSettings } from "@/lib/hooks/use-settings";
 import { getSalesInsightsByRange } from "@/lib/api/analytics";
-import { buildArcaQrUrl } from "@/lib/printing/arca-qr";
-import { prepareDeliveryNotePrintWindow, printDeliveryNote } from "@/lib/printing/delivery-note";
+import { downloadDeliveryNotePdf } from "@/lib/printing/delivery-note";
 import {
   buildSaleReceiptHtml,
   downloadSaleReceiptPdf,
-  tryPrintSaleReceipt,
 } from "@/lib/printing/sale-receipt";
 import { formatCurrency } from "@/lib/utils";
 
@@ -121,7 +120,6 @@ function saleBadge(sale: SalesHistoryRow) {
 }
 
 export default function SalesPage() {
-  const { data: settings } = useSettings();
   const retryBilling = useRetrySaleBilling();
   const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const deleteSale = useDeleteSale();
@@ -132,7 +130,6 @@ export default function SalesPage() {
   const [saleToDeleteId, setSaleToDeleteId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [salePreviewHtml, setSalePreviewHtml] = useState<string | null>(null);
-  const salePreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const isHistorical = selectedSaleId?.startsWith("historico-") ?? false;
   const saleDetail = useSaleDetail(isHistorical ? null : selectedSaleId);
   const isSaleDetailLoading = saleDetail.isLoading || (saleDetail.isFetching && !saleDetail.data);
@@ -241,14 +238,6 @@ export default function SalesPage() {
     setSelectedSaleId(null);
     setSalePreviewHtml(null);
   };
-
-  const arcaInvoiceUrl = saleDetail.data?.fiscalInvoice?.pdfUrl || (saleDetail.data
-    ? buildArcaQrUrl({
-        businessCuil: settings?.business.arcaCuil ?? null,
-        createdAt: saleDetail.data.createdAt,
-        fiscalInvoice: saleDetail.data.fiscalInvoice,
-      })
-    : null);
 
   return (
     <AppShell
@@ -399,6 +388,7 @@ export default function SalesPage() {
                             >
                               {saleBadge(sale).label}
                             </Badge>
+                            {!sale.historical && isCreditableInvoice(sale.fiscalInvoice) && <SaleCreditNoteButton saleId={sale.id} />}
                             {!sale.historical && sale.billingStatus === "pending" ? (
                               <Button
                                 size="sm"
@@ -485,6 +475,7 @@ export default function SalesPage() {
                       <div className="col-span-2"><p className="text-xs text-[var(--muted)]">Cliente · vendedor</p><p className="mt-1 truncate font-medium">{sale.customer?.name ?? "Consumidor final"} · {sale.soldBy?.name ?? "Sin asignar"}</p></div>
                     </div>
                     <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
+                      {!sale.historical && isCreditableInvoice(sale.fiscalInvoice) && <SaleCreditNoteButton saleId={sale.id} />}
                       {!sale.historical && sale.billingStatus === "pending" ? (
                         <Button size="sm" variant="outline" disabled={retryBilling.isPending && retryBilling.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleRetryBilling(sale.id, sale.billingError); }}>
                           {isFiscalRecipientRejection(sale.billingError) ? "Corregir datos fiscales" : "Reintentar"}
@@ -754,6 +745,9 @@ export default function SalesPage() {
                             <span className="text-[var(--muted)]">CAE</span>
                             <span>{saleDetail.data.fiscalInvoice.cae}</span>
                           </div>
+                          {isCreditableInvoice(saleDetail.data.fiscalInvoice) && (
+                            <SaleCreditNoteButton saleId={saleDetail.data.id} issued={Boolean(saleDetail.data.creditNote)} />
+                          )}
                         </>
                       ) : null}
                       {saleDetail.data.billingError ? (
@@ -802,7 +796,6 @@ export default function SalesPage() {
                       <div className="h-72 overflow-hidden rounded-[20px] border border-[var(--border)] bg-white">
                         {salePreviewHtml ? (
                           <iframe
-                            ref={salePreviewIframeRef}
                             title="Vista previa ticket"
                             srcDoc={salePreviewHtml}
                             className="h-full w-full border-0"
@@ -818,39 +811,18 @@ export default function SalesPage() {
                           <Button
                             variant="outline"
                             className="w-full"
-                            onClick={async () => {
-                              const printWindow = prepareDeliveryNotePrintWindow();
+                            onClick={() => {
                               try {
-                                await printDeliveryNote(saleDetail.data!, { printWindow });
+                                downloadDeliveryNotePdf(saleDetail.data);
                               } catch {
-                                printWindow?.close();
-                                toast.error("No se pudo generar el remito");
+                                toast.error("No se pudo descargar el remito");
                               }
                             }}
                           >
-                            Imprimir remito
+                            Descargar remito PDF
                           </Button>
                         )}
-                        <Button
-                          className="w-full"
-                          onClick={async () => {
-                            if (salePreviewHtml && salePreviewIframeRef.current?.contentWindow) {
-                              try {
-                                salePreviewIframeRef.current?.contentWindow?.focus();
-                                salePreviewIframeRef.current?.contentWindow?.print();
-                                return;
-                              } catch {
-                                // fallback below
-                              }
-                            }
-                            const printed = await tryPrintSaleReceipt(saleDetail.data);
-                            if (!printed) await downloadSaleReceiptPdf(saleDetail.data);
-                          }}
-                        >
-                          {saleDetail.data.billingStatus === "billed" && saleDetail.data.invoiceType === "fiscal_ticket"
-                            ? "Imprimir factura"
-                            : "Imprimir ticket"}
-                        </Button>
+                        <ThermalSalePrintButton className="w-full" sale={saleDetail.data} />
                         <Button
                           variant="outline"
                           className="w-full"
@@ -860,15 +832,6 @@ export default function SalesPage() {
                         >
                           Descargar PDF
                         </Button>
-                        {arcaInvoiceUrl ? (
-                          <Button
-                            variant="ghost"
-                            className="w-full"
-                            onClick={() => window.open(arcaInvoiceUrl, "_blank", "noopener,noreferrer")}
-                          >
-                            Abrir PDF ARCA
-                          </Button>
-                        ) : null}
                       </div>
                     </CardContent>
                   </Card>

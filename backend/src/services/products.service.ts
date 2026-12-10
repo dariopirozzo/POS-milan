@@ -11,6 +11,7 @@ interface ListProductsInput {
   limit?: number;
   category?: string;
   search?: string;
+  barcode?: string;
 }
 
 interface CreateProductInput {
@@ -119,6 +120,7 @@ export class ProductsService {
       limit: input.limit || 10,
       category: input.category,
       search: input.search,
+      barcode: input.barcode,
     });
   }
 

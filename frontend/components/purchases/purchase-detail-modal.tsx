@@ -2,8 +2,8 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Download, Eye, Pencil, Printer, X } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { Download, Pencil, X } from "lucide-react";
+import { useId, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { apiRequest } from "@/lib/api/client";
 import { useSettings } from "@/lib/hooks/use-settings";
 import {
-  buildPurchaseOrderHtml,
   downloadPurchaseOrderPdf,
   type PurchaseOrderPdfInput,
 } from "@/lib/printing/purchase-order-pdf";
@@ -107,10 +106,7 @@ export function PurchaseDetailModal({
     onError: (error) => toast.error(error.message),
   });
   const [paymentOrder, setPaymentOrder] = useState<PaymentOrder | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewReady, setPreviewReady] = useState(false);
-  const previewId = useId();
-  const detailPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const itemsId = useId();
   const detail = useQuery({
     queryKey: ["purchase", selected.source, selected.id],
     queryFn: ({ signal }) =>
@@ -178,14 +174,6 @@ export function PurchaseDetailModal({
     };
   }, [detailData, selected, settings?.business, settings?.profile]);
 
-  const detailPreviewHtml = useMemo(
-    () =>
-      detailPdfInput
-        ? buildPurchaseOrderHtml(detailPdfInput, selected.document || "Orden de compra")
-        : null,
-    [detailPdfInput, selected.document],
-  );
-
   const title = [selected.document ?? "Compra", selected.number ?? detailPdfInput?.orderNumber]
     .filter(Boolean).join(" ");
   const total = detailPdfInput?.total ?? selected.total;
@@ -202,20 +190,6 @@ export function PurchaseDetailModal({
     : detailPdfInput?.items ?? [];
   const paymentOrders = detailData?.paymentOrders;
   const canCreateOrder = !selected.cancelled && (selected.source === "local" || selected.kind === "F");
-
-  function printPurchase() {
-    const frame = detailPreviewIframeRef.current?.contentWindow;
-    try {
-      if (frame && previewReady) {
-        frame.focus();
-        frame.print();
-        return;
-      }
-    } catch {
-      // If the browser blocks printing from the frame, provide the PDF.
-    }
-    if (detailPdfInput) downloadPurchaseOrderPdf(detailPdfInput);
-  }
 
   return (
     <>
@@ -270,39 +244,16 @@ export function PurchaseDetailModal({
                           <Pencil className="h-4 w-4" /> Editar compra
                         </Button>
                       )}
-                      <Button variant="outline" onClick={printPurchase}>
-                        <Printer className="h-4 w-4" /> Imprimir
-                      </Button>
                       <Button variant="outline" onClick={() => downloadPurchaseOrderPdf(detailPdfInput)}>
                         <Download className="h-4 w-4" /> Descargar PDF
                       </Button>
-                      
-                      <Button variant="ghost" aria-expanded={previewOpen} aria-controls={previewId} onClick={() => setPreviewOpen(!previewOpen)}>
-                        <Eye className="h-4 w-4" /> {previewOpen ? "Ocultar vista previa" : "Vista previa"}
-                      </Button>
-                    </div>
-                    <div
-                      id={previewId}
-                      aria-hidden={!previewOpen}
-                      className={previewOpen ? "overflow-hidden rounded-xl border border-[var(--border)] bg-white" : "pointer-events-none absolute h-0 w-0 overflow-hidden"}
-                    >
-                      {detailPreviewHtml && (
-                        <iframe
-                          ref={detailPreviewIframeRef}
-                          title="Vista previa del comprobante"
-                          srcDoc={detailPreviewHtml}
-                          onLoad={() => setPreviewReady(true)}
-                          tabIndex={previewOpen ? 0 : -1}
-                          className={previewOpen ? "mx-auto block h-[min(55dvh,36rem)] w-full max-w-[210mm] border-0" : "block h-[297mm] w-[210mm] border-0"}
-                        />
-                      )}
                     </div>
                   </section>
                   <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
                     <div className="min-w-0 space-y-4">
-                      <section aria-labelledby={`${previewId}-items`} className="overflow-hidden rounded-2xl border border-[var(--border)]">
+                      <section aria-labelledby={itemsId} className="overflow-hidden rounded-2xl border border-[var(--border)]">
                         <div className="flex items-baseline justify-between gap-2 px-4 py-3">
-                          <h3 id={`${previewId}-items`} className="font-semibold">Productos</h3>
+                          <h3 id={itemsId} className="font-semibold">Productos</h3>
                           <span className="text-xs text-[var(--muted)]">{items.length} {items.length === 1 ? "renglón" : "renglones"}</span>
                         </div>
                         {items.length ? (

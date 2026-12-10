@@ -18,6 +18,7 @@ import { toast } from "sonner";
 
 import { CashRegisterSummary } from "@/components/cash-register/cash-register-summary";
 import { ClosureDetailModal } from "@/components/cash-register/closure-detail-modal";
+import { isCreditableInvoice, SaleCreditNoteButton } from "@/components/sale-credit-note";
 import { getCashRegisterHistory } from "@/lib/api/cash-register";
 import { CASH_REGISTER_PAYMENT_LABELS as PAYMENT_LABELS } from "@/lib/cash-register-detail";
 import { AppShell } from "@/components/layout/app-shell";
@@ -111,7 +112,6 @@ export default function CashRegisterPage() {
   const [closureToDeleteId, setClosureToDeleteId] = useState<string | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<{ url: string; fileName: string } | null>(null);
   const previewCleanupRef = useRef<(() => void) | null>(null);
-  const receiptIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const saleDetail = useSaleDetail(selectedSaleId);
   const today = toDateInputValue(new Date());
@@ -802,23 +802,6 @@ export default function CashRegisterPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => {
-                    try {
-                      receiptIframeRef.current?.contentWindow?.focus();
-                      receiptIframeRef.current?.contentWindow?.print();
-                    } catch {
-                      if (salePreviewSrc) {
-                        window.open(salePreviewSrc, "_blank", "noopener,noreferrer");
-                      }
-                    }
-                  }}
-                  disabled={!salePreviewSrc}
-                >
-                  Imprimir
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
                   onClick={async () => {
                     if (saleDetail.data) {
                       await downloadSaleReceiptPdf(saleDetail.data);
@@ -826,9 +809,12 @@ export default function CashRegisterPage() {
                   }}
                   disabled={!saleDetail.data}
                 >
-                  Descargar
+                  Descargar PDF
                 </Button>
                 <Button type="button" onClick={closeSaleDetail}>Cerrar</Button>
+                {saleDetail.data && isCreditableInvoice(saleDetail.data.fiscalInvoice) && (
+                  <SaleCreditNoteButton saleId={saleDetail.data.id} issued={Boolean(saleDetail.data.creditNote)} />
+                )}
               </div>
             </div>
 
@@ -839,7 +825,7 @@ export default function CashRegisterPage() {
             ) : null}
 
             {!saleDetail.isLoading && salePreviewSrc ? (
-              <iframe ref={receiptIframeRef} title="Vista previa de ticket" src={salePreviewSrc} className="min-h-0 w-full flex-1 border-0" />
+              <iframe title="Vista previa de ticket" src={salePreviewSrc} className="min-h-0 w-full flex-1 border-0" />
             ) : null}
 
             {!saleDetail.isLoading && !salePreviewSrc ? (

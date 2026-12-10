@@ -1,9 +1,11 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
+import { SaleCreditNoteButton } from "@/components/sale-credit-note";
+import { ThermalSalePrintButton } from "@/components/thermal-sale-print-button";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Modal, ModalPanel } from "@/components/ui/modal";
@@ -17,12 +19,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { SaleDetail } from "@/lib/api";
-import { getHistoricalSale, type HistoricalSaleDetail as HistoricalSaleData } from "@/lib/api/sales-history";
+import { getHistoricalSale, issueHistoricalCreditNote, type HistoricalSaleDetail as HistoricalSaleData } from "@/lib/api/sales-history";
 import { useSettings } from "@/lib/hooks/use-settings";
 import {
   buildSaleReceiptHtml,
   downloadSaleReceiptPdf,
-  tryPrintSaleReceipt,
 } from "@/lib/printing/sale-receipt";
 import { formatCurrency } from "@/lib/utils";
 
@@ -75,8 +76,12 @@ function toPrintableSale(
           documentNumber: 0,
           total: sale.total,
           currency: "PES",
+          ...sale.fiscalReference,
         }
       : null,
+    creditNote: sale.creditNote,
+    creditNotePending: sale.creditNotePending,
+    creditNoteReason: sale.creditNoteReason,
     soldBy: sale.soldBy ? { id: "", name: sale.soldBy.name, email: "" } : null,
     customer: sale.customer ? { id: "", name: sale.customer.name } : null,
     cashRegisterSession: null,
@@ -109,7 +114,6 @@ export function HistoricalSaleDetail({ id, onClose }: { id: string; onClose: () 
   );
 
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
     if (!printableSale) return;
@@ -140,7 +144,19 @@ export function HistoricalSaleDetail({ id, onClose }: { id: string; onClose: () 
               {sale ? `${sale.historical.document} ${sale.historical.number}` : "Detalle de venta"}
             </h2>
           </div>
-          <Button variant="outline" onClick={onClose}>Cerrar</Button>
+          <div className="flex flex-wrap gap-2">
+            {sale && (sale.canIssueCreditNote || sale.creditNote) && (
+              <SaleCreditNoteButton
+                saleId={id}
+                issued={Boolean(sale.creditNote)}
+                historical={{
+                  load: async (signal) => toPrintableSale(await getHistoricalSale(id, signal), settings?.business),
+                  issue: async (reason) => toPrintableSale(await issueHistoricalCreditNote(id, reason), settings?.business),
+                }}
+              />
+            )}
+            <Button variant="outline" onClick={onClose}>Cerrar</Button>
+          </div>
         </div>
 
         {query.isPending && (
@@ -194,6 +210,7 @@ export function HistoricalSaleDetail({ id, onClose }: { id: string; onClose: () 
                     <dd className="font-medium">{sale.historical.caeDueDate}</dd>
                   </div>
                 )}
+                {sale.linkedCredit && <p className="text-sm">Esta factura ya tiene una nota de crédito vinculada en DSI.</p>}
               </dl>
 
               <Card className="bg-white/95">
@@ -268,7 +285,6 @@ export function HistoricalSaleDetail({ id, onClose }: { id: string; onClose: () 
                   <div className="h-80 overflow-hidden rounded-[20px] border border-[var(--border)] bg-white">
                     {previewHtml ? (
                       <iframe
-                        ref={iframeRef}
                         title="Vista previa comprobante"
                         srcDoc={previewHtml}
                         className="h-full w-full border-0"
@@ -280,24 +296,7 @@ export function HistoricalSaleDetail({ id, onClose }: { id: string; onClose: () 
                     )}
                   </div>
                   <div className="grid gap-2">
-                    <Button
-                      className="w-full"
-                      onClick={async () => {
-                        if (previewHtml) {
-                          try {
-                            iframeRef.current?.contentWindow?.focus();
-                            iframeRef.current?.contentWindow?.print();
-                            return;
-                          } catch {
-                            // fallback below
-                          }
-                        }
-                        const printed = await tryPrintSaleReceipt(printableSale);
-                        if (!printed) await downloadSaleReceiptPdf(printableSale);
-                      }}
-                    >
-                      Imprimir ticket
-                    </Button>
+                    <ThermalSalePrintButton className="w-full" sale={printableSale} />
                     <Button
                       variant="outline"
                       className="w-full"

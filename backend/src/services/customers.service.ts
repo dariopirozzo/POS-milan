@@ -1,3 +1,4 @@
+import { withHistoricalSaleLines } from './historical-sale-lines';
 import mongoose, { Types } from 'mongoose';
 import { Customer, activeCustomerFilter, type ICustomer } from '../models/Customer';
 import { User } from '../models/User';
@@ -429,10 +430,11 @@ export class CustomersService {
       history.countDocuments(filter),
       history.find(
         { ...filter, ...(before === undefined ? {} : { IdMovimiento: { $lt: before } }) },
-        { projection: { _id: 0, businessId: 0, signature: 0 } },
+        { projection: { businessId: 0, signature: 0 } },
       ).sort({ IdMovimiento: -1 }).limit(26).toArray(),
     ]);
-    const items = records.slice(0, 25);
+    const page = records.slice(0, 25);
+    const items = (series === 'ventas' ? await withHistoricalSaleLines(page) : page).map(({ _id, ...record }) => record);
     if (series === 'recibos') {
       return { profile, count, items, next: records.length === 26 ? records[24].IdMovimiento : null };
     }

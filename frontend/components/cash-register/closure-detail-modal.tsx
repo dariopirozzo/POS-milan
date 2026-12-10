@@ -1,8 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, Download, Eye, Printer, X } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, Download, X } from "lucide-react";
+import { useId, useRef, useState } from "react";
 
 import { CashMetricInfo } from "@/components/cash-register/cash-metric-info";
 import { Button } from "@/components/ui/button";
@@ -19,14 +19,12 @@ import {
 } from "@/lib/cash-register-detail";
 import { useCashRegisterClosureDetail } from "@/lib/hooks/use-cash-register";
 import {
-  buildCashRegisterClosureReceiptHtml,
   cashRegisterPaymentNote,
   cashRegisterTicketCode,
   cashRegisterTicketPayments,
   downloadCashRegisterClosureReceiptPdf,
 } from "@/lib/printing/cash-register-closure-receipt";
 import {
-  buildCashRegisterClosureReportHtml,
   downloadCashRegisterClosureReportPdf,
 } from "@/lib/printing/cash-register-closure-report";
 import { THERMAL_PAPER_WIDTH_MM } from "@/lib/printing/thermal-paper";
@@ -181,20 +179,9 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
 
   const [view, setView] = useState<ClosureView>("summary");
   const [documentType, setDocumentType] = useState<DocumentType>("summary");
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [loadedPreview, setLoadedPreview] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLIFrameElement>(null);
   const panelId = useId();
-  const previewId = `${panelId}-preview`;
   const isReport = documentType === "report" && Boolean(closure);
-  const preview = useMemo(() => {
-    if (view !== "documents" || !shift) return null;
-    return documentType === "report" && closure
-      ? buildCashRegisterClosureReportHtml(closure)
-      : buildCashRegisterClosureReceiptHtml(shift);
-  }, [closure, documentType, shift, view]);
-
   const title = historical && !historical.closedAt ? "Detalle de turno" : "Detalle de cierre";
   const difference = closure?.difference;
   const movements = closure && view === "movements" ? cashRegisterMovements(closure) : [];
@@ -202,20 +189,6 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
   function downloadDocument() {
     if (isReport && closure) downloadCashRegisterClosureReportPdf(closure);
     else if (shift) downloadCashRegisterClosureReceiptPdf(shift);
-  }
-
-  function printDocument() {
-    const frame = frameRef.current?.contentWindow;
-    try {
-      if (frame && loadedPreview === preview) {
-        frame.focus();
-        frame.print();
-        return;
-      }
-    } catch {
-      // Offer the PDF when the browser does not allow iframe printing.
-    }
-    downloadDocument();
   }
 
   return (
@@ -244,7 +217,6 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
                   onClick={() => {
                     if (option.id === view) return;
                     setView(option.id);
-                    setLoadedPreview(null);
                     contentRef.current?.scrollTo({ top: 0 });
                   }}
                 >{option.label}</Button>
@@ -367,26 +339,8 @@ export function ClosureDetailModal({ id, onClose }: { id: string; onClose: () =>
                       </label>
                     ) : <p className="font-semibold">Ticket resumen · {THERMAL_PAPER_WIDTH_MM} mm</p>}
                     <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="outline" onClick={printDocument}><Printer aria-hidden="true" className="h-4 w-4" /> Imprimir</Button>
                       <Button size="sm" variant="success" onClick={downloadDocument}><Download aria-hidden="true" className="h-4 w-4" /> Descargar PDF</Button>
-                      <Button size="sm" variant="ghost" aria-expanded={previewOpen} aria-controls={previewId} onClick={() => setPreviewOpen(!previewOpen)}>
-                        <Eye aria-hidden="true" className="h-4 w-4" /> {previewOpen ? "Ocultar vista previa" : "Vista previa"}
-                      </Button>
                     </div>
-                  </div>
-                  <div
-                    id={previewId}
-                    aria-hidden={!previewOpen}
-                    className={previewOpen ? "overflow-hidden rounded-xl border border-[var(--border)] bg-white" : "pointer-events-none fixed h-0 w-0 overflow-hidden"}
-                  >
-                    {preview && <iframe
-                      ref={frameRef}
-                      title={isReport ? "Vista previa del informe A4" : "Vista previa del ticket resumen"}
-                      srcDoc={preview}
-                      onLoad={() => setLoadedPreview(preview)}
-                      tabIndex={previewOpen ? 0 : -1}
-                      className={previewOpen ? "mx-auto block h-[min(55dvh,36rem)] w-full max-w-[210mm] border-0" : "block h-[297mm] w-[210mm] border-0"}
-                    />}
                   </div>
                 </section>
               )}

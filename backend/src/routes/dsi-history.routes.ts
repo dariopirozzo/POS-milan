@@ -1,3 +1,4 @@
+import { withHistoricalSaleLines } from '../services/historical-sale-lines';
 import { Router } from 'express';
 import mongoose, { Types } from 'mongoose';
 import { authMiddleware } from '../middlewares/auth.middleware';
@@ -23,7 +24,8 @@ dsiHistoryRoutes.get('/:module', authMiddleware, asyncHandler(async (req, res) =
   const filter = sales
     ? { businessId, source: 'dsi', ...(before === undefined ? {} : { [key]: { $lt: Number(before) } }) }
     : { businessId, source: 'dsi', ...(before === undefined ? {} : { [key]: { $lt: Number(before) } }) };
-  const rows = await db.collection(collection).find(filter, { projection: { ...projection, _id: 0 } }).sort({ [key]: -1 }).limit(26).toArray();
-  const items = rows.slice(0, 25);
+  const rows = await db.collection(collection).find(filter, { projection: projection }).sort({ [key]: -1 }).limit(26).toArray();
+  const page = rows.slice(0, 25);
+  const items = (sales ? await withHistoricalSaleLines(page) : page).map(({ _id, ...row }) => row);
   res.json({ imported: true, items, next: rows.length > 25 ? items[24][key] : null });
 }));

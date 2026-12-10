@@ -152,8 +152,12 @@ export type FiscalInvoiceData = {
   provider: "arca";
   issuerCuit?: number;
   issuerName?: string;
+  issuerGrossIncomeRegistration?: string;
+  issuerActivityStartDate?: string;
+  issuerVatLabel?: string;
   netAmount?: number;
   vatAmount?: number;
+  vatBreakdown?: Array<{ rate: number; netAmount: number; vatAmount: number }>;
   fiscalDate?: string;
   legend?: string;
   observations?: Array<{ code?: number; message?: string }>;
@@ -179,6 +183,8 @@ export type SaleCustomer = {
   conditionIvaReceptorId?: number | null;
   address?: string | null;
 };
+
+export type FiscalCreditNoteData = FiscalInvoiceData & { reason: string };
 
 export type SaleSummary = {
   id: string;
@@ -215,6 +221,9 @@ export type SaleDetailItem = {
 };
 
 export type SaleDetail = SaleSummary & {
+  creditNote?: FiscalCreditNoteData | null;
+  creditNotePending?: boolean;
+  creditNoteReason?: string;
   accountReceipts?: Array<{
     reference: string;
     method: SinglePaymentMethod;

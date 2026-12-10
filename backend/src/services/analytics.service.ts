@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import { Types, type PipelineStage } from 'mongoose';
 import { Product } from '../models/Product';
 import { Sale } from '../models/Sale';
 import { SaleItem } from '../models/SaleItem';
@@ -35,11 +35,230 @@ function endOfMonth(date = new Date()) {
 
 const completedSaleStatusMatch = [{ status: 'completed' }, { status: { $exists: false } }];
 const completedJoinedSaleStatusMatch = [
-  { 'sale.status': 'completed' },
+  { 'sale.status': 'completed', 'sale.Tipo': { $ne: 'C' } },
   { 'sale.status': { $exists: false } },
 ];
 
+const completedRankedSaleStatusMatch = [
+  { status: 'completed', Tipo: { $ne: 'C' } },
+  { status: { $exists: false }, Tipo: { $ne: 'C' } },
+];
+
+// Filter sales by business and period before joining through the saleId index.
+function joinSaleItems() {
+  return [
+    { $lookup: { from: 'saleitems', localField: '_id', foreignField: 'saleId', as: 'items' } },
+    { $unwind: '$items' },
+  ];
+}
+
+function rankSoldProducts(businessId: string) {
+  return [
+    { $match: { businessId: toObjectId(businessId), $or: completedRankedSaleStatusMatch } },
+    ...joinSaleItems(),
+    {
+      $group: {
+        _id: '$items.productId',
+        quantitySold: { $sum: '$items.quantity' },
+        totalRevenue: { $sum: { $multiply: ['$items.quantity', '$items.price'] } },
+      },
+    },
+    {
+      $lookup: {
+        from: 'products',
+        localField: '_id',
+        foreignField: '_id',
+        as: 'product',
+      },
+    },
+    { $unwind: '$product' },
+  ];
+}
+
+function topProductStages(limit: number): PipelineStage.FacetPipelineStage[] {
+  return [
+    {
+      $project: {
+        _id: 0,
+        productId: '$_id',
+        name: '$product.name',
+        category: '$product.category',
+        quantitySold: 1,
+        totalRevenue: 1,
+      },
+    },
+    // Orden determinístico para evitar cambios de "más vendido" cuando hay empates.
+    { $sort: { quantitySold: -1, totalRevenue: -1, name: 1, productId: 1 } },
+    { $limit: limit },
+  ];
+}
+
+function profitProductStages(limit: number): PipelineStage.FacetPipelineStage[] {
+  return [
+    {
+      $addFields: {
+        estimatedProfit: {
+          $subtract: ['$totalRevenue', { $multiply: ['$product.cost', '$quantitySold'] }],
+        },
+        averageSalePrice: {
+          $cond: [
+            { $gt: ['$quantitySold', 0] },
+            { $divide: ['$totalRevenue', '$quantitySold'] },
+            0,
+          ],
+        },
+      },
+    },
+    {
+      $addFields: {
+        marginPerUnit: { $subtract: ['$averageSalePrice', '$product.cost'] },
+        marginPercentage: {
+          $cond: [
+            { $gt: ['$averageSalePrice', 0] },
+            {
+              $multiply: [
+                { $divide: [{ $subtract: ['$averageSalePrice', '$product.cost'] }, '$averageSalePrice'] },
+                100,
+              ],
+            },
+            0,
+          ],
+        },
+      },
+    },
+    {
+      $project: {
+        _id: 0,
+        productId: '$_id',
+        name: '$product.name',
+        quantitySold: 1,
+        totalRevenue: 1,
+        cost: '$product.cost',
+        averageSalePrice: 1,
+        marginPerUnit: 1,
+        marginPercentage: 1,
+        estimatedProfit: 1,
+      },
+    },
+    { $sort: { estimatedProfit: -1 } },
+    { $limit: limit },
+  ];
+}
+
+type ProductRankings = {
+  top: Record<string, unknown>[];
+  profit: Record<string, unknown>[];
+};
+
+type DashboardRankingsCache = {
+  _id: Types.ObjectId;
+  rankings?: ProductRankings;
+  updatedAt?: Date;
+  refreshStartedAt?: Date;
+  errorAt?: Date;
+};
+
+const DASHBOARD_RANKINGS_TTL_MS = 5 * 60_000;
+const DASHBOARD_RANKINGS_LEASE_MS = 10 * 60_000;
+
 export class AnalyticsService {
+  private readonly pendingRankings = new Map<string, Promise<ProductRankings>>();
+
+  async getLowStockCount(businessId: string) {
+    const count = await Product.countDocuments({
+      businessId: toObjectId(businessId),
+      $expr: { $lte: [{ $ifNull: ['$stock', 0] }, { $ifNull: ['$minimumStock', 0] }] },
+    });
+    return { count };
+  }
+
+  async getDashboardRankings(businessId: string) {
+    const collection = Sale.db.db!.collection<DashboardRankingsCache>('dashboardrankings');
+    const id = toObjectId(businessId);
+    const now = new Date();
+    const cached = await collection.findOne({ _id: id });
+    const stale = !cached?.updatedAt || now.getTime() - cached.updatedAt.getTime() >= DASHBOARD_RANKINGS_TTL_MS;
+    const retryAllowed = !cached?.errorAt || now.getTime() - cached.errorAt.getTime() >= DASHBOARD_RANKINGS_TTL_MS;
+    const leaseActive = cached?.refreshStartedAt
+      && now.getTime() - cached.refreshStartedAt.getTime() < DASHBOARD_RANKINGS_LEASE_MS;
+
+    if (stale && retryAllowed && !leaseActive) {
+      try {
+        const lease = await collection.updateOne(
+          { _id: id, $and: [
+            { $or: [
+              { refreshStartedAt: { $exists: false } },
+              { refreshStartedAt: { $lt: new Date(now.getTime() - DASHBOARD_RANKINGS_LEASE_MS) } },
+            ] },
+            { $or: [
+              { updatedAt: { $exists: false } },
+              { updatedAt: { $lte: new Date(now.getTime() - DASHBOARD_RANKINGS_TTL_MS) } },
+            ] },
+            { $or: [
+              { errorAt: { $exists: false } },
+              { errorAt: { $lte: new Date(now.getTime() - DASHBOARD_RANKINGS_TTL_MS) } },
+            ] },
+          ] },
+          { $set: { refreshStartedAt: now }, $unset: { errorAt: '' } },
+          { upsert: true }
+        );
+        if (lease.modifiedCount || lease.upsertedCount) {
+          void this.refreshDashboardRankings(businessId, now).catch(error => {
+            console.error('Error al actualizar los rankings del panel:', error);
+          });
+        }
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 11000)) throw error;
+      }
+    }
+
+    if (cached?.rankings && cached.updatedAt) {
+      return {
+        status: 'ready' as const,
+        refreshing: stale && retryAllowed,
+        refreshError: stale && !retryAllowed,
+        updatedAt: cached.updatedAt,
+        ...cached.rankings,
+      };
+    }
+    return { status: stale && !retryAllowed ? 'error' as const : 'pending' as const };
+  }
+
+  private async refreshDashboardRankings(businessId: string, startedAt: Date) {
+    const collection = Sale.db.db!.collection<DashboardRankingsCache>('dashboardrankings');
+    const filter = { _id: toObjectId(businessId), refreshStartedAt: startedAt };
+    try {
+      const rankings = await this.getProductRankings(businessId, 5);
+      await collection.updateOne(filter, {
+        $set: { rankings, updatedAt: new Date() },
+        $unset: { refreshStartedAt: '', errorAt: '' },
+      });
+    } catch (error) {
+      await collection.updateOne(filter, {
+        $set: { errorAt: new Date() },
+        $unset: { refreshStartedAt: '' },
+      });
+      throw error;
+    }
+  }
+
+  private getProductRankings(businessId: string, limit: number) {
+    const key = `${businessId}:${limit}`;
+    const pending = this.pendingRankings.get(key);
+    if (pending) return pending;
+
+    // The dashboard requests both rankings together. Share their scan of sales.
+    const request = Sale.aggregate<ProductRankings>([
+      ...rankSoldProducts(businessId),
+      { $facet: { top: topProductStages(limit), profit: profitProductStages(limit) } },
+    ]).exec()
+      .then(([result]) => result)
+      .finally(() => this.pendingRankings.delete(key));
+
+    this.pendingRankings.set(key, request);
+    return request;
+  }
+
   async getSalesInsightsByRange(businessId: string, fromDate: string, toDate: string) {
     const { start, end } = salesHistoryRange(fromDate, toDate);
     const businessObjectId = toObjectId(businessId);
@@ -55,24 +274,35 @@ export class AnalyticsService {
         ] } },
         { $group: { _id: null, totalSales: { $sum: '$revenue' }, salesCount: { $sum: '$count' } } },
       ]),
-      SaleItem.aggregate([
-        { $lookup: { from: 'sales', localField: 'saleId', foreignField: '_id', as: 'sale' } },
-        { $unwind: '$sale' },
-        { $match: { 'sale.businessId': businessObjectId, $or: completedJoinedSaleStatusMatch, 'sale.createdAt': { $gte: start, $lte: end } } },
+      Sale.aggregate([
+        { $match: { businessId: businessObjectId, source: { $ne: 'dsi' }, $or: completedSaleStatusMatch, createdAt: { $gte: start, $lte: end } } },
+        { $lookup: { from: 'saleitems', localField: '_id', foreignField: 'saleId', as: 'lines' } },
+        { $unwind: '$lines' },
         { $group: {
-          _id: '$productId', quantity: { $sum: '$quantity' },
-          revenue: { $sum: { $multiply: ['$quantity', '$price'] } }, name: { $last: '$productName' },
+          _id: '$lines.productId', quantity: { $sum: '$lines.quantity' },
+          revenue: { $sum: { $multiply: ['$lines.quantity', '$lines.price'] } }, name: { $last: '$lines.productName' },
         } },
         { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'product' } },
         { $project: { code: { $cond: [{ $gt: [{ $ifNull: [{ $first: '$product.barcode' }, ''] }, ''] }, { $first: '$product.barcode' }, { $toString: '$_id' }] }, quantity: 1, revenue: 1,
           name: { $ifNull: [{ $first: '$product.name' }, '$name'] } } },
         { $unionWith: { coll: 'sales', pipeline: [
-          { $match: { ...historical, Tipo: 'F' } },
+          { $match: { ...historical, Tipo: 'F', detalle: { $exists: true } } },
           { $unwind: '$detalle' },
           { $group: {
             _id: '$detalle.CodArticulo', quantity: { $sum: '$detalle.Cantidad' },
             revenue: { $sum: { $multiply: ['$detalle.ImpNeto', { $add: [1, { $divide: [{ $ifNull: ['$detalle.PorIva', 0] }, 100] }] }] } },
             name: { $max: '$detalle.Descripcion' },
+          } },
+          { $project: { code: '$_id', quantity: 1, revenue: 1, name: 1 } },
+        ] } },
+        { $unionWith: { coll: 'sales', pipeline: [
+          { $match: { ...historical, Tipo: 'F', detalle: { $exists: false } } },
+          { $lookup: { from: 'saleitems', localField: '_id', foreignField: 'saleId', as: 'lines' } },
+          { $unwind: '$lines' },
+          { $group: {
+            _id: '$lines.productCode', quantity: { $sum: '$lines.quantity' },
+            revenue: { $sum: { $multiply: ['$lines.net', { $add: [1, { $divide: [{ $ifNull: ['$lines.vatTreatment', 0] }, 100] }] }] } },
+            name: { $max: '$lines.historicalDescription' },
           } },
           { $project: { code: '$_id', quantity: 1, revenue: 1, name: 1 } },
         ] } },
@@ -146,52 +376,10 @@ export class AnalyticsService {
   }
 
   async getTopProducts(businessId: string, limit = 10) {
-    return SaleItem.aggregate([
-      {
-        $lookup: {
-          from: 'sales',
-          localField: 'saleId',
-          foreignField: '_id',
-          as: 'sale',
-        },
-      },
-      { $unwind: '$sale' },
-      {
-        $match: {
-          'sale.businessId': toObjectId(businessId),
-          $or: completedJoinedSaleStatusMatch,
-        },
-      },
-      {
-        $group: {
-          _id: '$productId',
-          quantitySold: { $sum: '$quantity' },
-          totalRevenue: { $sum: { $multiply: ['$quantity', '$price'] } },
-        },
-      },
-      {
-        $lookup: {
-          from: 'products',
-          localField: '_id',
-          foreignField: '_id',
-          as: 'product',
-        },
-      },
-      { $unwind: '$product' },
-      {
-        $project: {
-          _id: 0,
-          productId: '$_id',
-          name: '$product.name',
-          category: '$product.category',
-          quantitySold: 1,
-          totalRevenue: 1,
-        },
-      },
-      // Orden determinístico para evitar cambios de "más vendido" cuando hay empates.
-      { $sort: { quantitySold: -1, totalRevenue: -1, name: 1, productId: 1 } },
-      { $limit: limit },
-    ]);
+    if (limit > 100) {
+      return Sale.aggregate([...rankSoldProducts(businessId), ...topProductStages(limit)]);
+    }
+    return (await this.getProductRankings(businessId, limit)).top;
   }
 
   async getSalesToday(businessId: string) {
@@ -216,27 +404,19 @@ export class AnalyticsService {
           },
         },
       ]),
-      SaleItem.aggregate([
-        {
-          $lookup: {
-            from: 'sales',
-            localField: 'saleId',
-            foreignField: '_id',
-            as: 'sale',
-          },
-        },
-        { $unwind: '$sale' },
+      Sale.aggregate([
         {
           $match: {
-            'sale.businessId': businessObjectId,
-            $or: completedJoinedSaleStatusMatch,
-            'sale.createdAt': { $gte: from, $lte: to },
+            businessId: businessObjectId,
+            $or: completedRankedSaleStatusMatch,
+            createdAt: { $gte: from, $lte: to },
           },
         },
+        ...joinSaleItems(),
         {
           $group: {
             _id: null,
-            itemsSold: { $sum: '$quantity' },
+            itemsSold: { $sum: '$items.quantity' },
           },
         },
       ]),
@@ -285,86 +465,10 @@ export class AnalyticsService {
   }
 
   async getProfitProducts(businessId: string, limit = 10) {
-    return SaleItem.aggregate([
-      {
-        $lookup: {
-          from: 'sales',
-          localField: 'saleId',
-          foreignField: '_id',
-          as: 'sale',
-        },
-      },
-      { $unwind: '$sale' },
-      {
-        $match: {
-          'sale.businessId': toObjectId(businessId),
-          $or: completedJoinedSaleStatusMatch,
-        },
-      },
-      {
-        $group: {
-          _id: '$productId',
-          quantitySold: { $sum: '$quantity' },
-          totalRevenue: { $sum: { $multiply: ['$quantity', '$price'] } },
-        },
-      },
-      {
-        $lookup: {
-          from: 'products',
-          localField: '_id',
-          foreignField: '_id',
-          as: 'product',
-        },
-      },
-      { $unwind: '$product' },
-      {
-        $addFields: {
-          estimatedProfit: {
-            $subtract: ['$totalRevenue', { $multiply: ['$product.cost', '$quantitySold'] }],
-          },
-          averageSalePrice: {
-            $cond: [
-              { $gt: ['$quantitySold', 0] },
-              { $divide: ['$totalRevenue', '$quantitySold'] },
-              0,
-            ],
-          },
-        },
-      },
-      {
-        $addFields: {
-          marginPerUnit: { $subtract: ['$averageSalePrice', '$product.cost'] },
-          marginPercentage: {
-            $cond: [
-              { $gt: ['$averageSalePrice', 0] },
-              {
-                $multiply: [
-                  { $divide: [{ $subtract: ['$averageSalePrice', '$product.cost'] }, '$averageSalePrice'] },
-                  100,
-                ],
-              },
-              0,
-            ],
-          },
-        },
-      },
-      {
-        $project: {
-          _id: 0,
-          productId: '$_id',
-          name: '$product.name',
-          quantitySold: 1,
-          totalRevenue: 1,
-          cost: '$product.cost',
-          averageSalePrice: 1,
-          marginPerUnit: 1,
-          marginPercentage: 1,
-          estimatedProfit: 1,
-        },
-      },
-      { $sort: { estimatedProfit: -1 } },
-      { $limit: limit },
-    ]);
+    if (limit > 100) {
+      return Sale.aggregate([...rankSoldProducts(businessId), ...profitProductStages(limit)]);
+    }
+    return (await this.getProductRankings(businessId, limit)).profit;
   }
 
   async getSalesForecastNextWeek(businessId: string) {

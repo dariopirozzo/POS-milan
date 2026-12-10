@@ -4,6 +4,8 @@ import QRCode from "qrcode";
 
 import type { FiscalInvoiceData } from "@/lib/api";
 
+export const ARCA_QR_IMAGE_SCALE = 4;
+
 type BuildArcaQrInput = {
   businessCuil: string | null;
   createdAt: string;
@@ -63,6 +65,6 @@ export async function buildArcaQrDataUrl(input: BuildArcaQrInput) {
   return QRCode.toDataURL(qrUrl, {
     errorCorrectionLevel: "M",
     margin: 4,
-    scale: 4,
+    scale: ARCA_QR_IMAGE_SCALE,
   });
 }

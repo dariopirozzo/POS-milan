@@ -5,6 +5,7 @@ const paymentOrderSchema = new Schema({
   businessId: { type: Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
   source: { type: String, enum: ['local', 'dsi'], required: true },
   purchaseId: { type: String, required: true },
+  purchaseRef: { type: Schema.Types.ObjectId, ref: 'Purchase' },
   number: { type: Number, required: true },
   date: { type: Date, required: true },
   supplier: { type: String, required: true },

@@ -37,6 +37,14 @@ export function issueSaleFiscalTicket(id: string, selection?: SaleInvoiceSelecti
   });
 }
 
+export function issueSaleCreditNote(id: string, reason: string) {
+  return apiRequest<SaleDetail>(`/sales/${id}/credit-note`, {
+    method: "POST",
+    body: { reason },
+    timeoutMs: 70000,
+  });
+}
+
 export function deleteSale(id: string) {
   return apiRequest<void>(`/sales/${id}`, {
     method: "DELETE",

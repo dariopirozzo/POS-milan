@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 
 import { ExistingSaleInvoiceDialog } from "@/components/invoice-checkout-dialog";
+import { SaleCreditNoteButton } from "@/components/sale-credit-note";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,8 +26,8 @@ import { Select } from "@/components/ui/select";
 import { apiRequest } from "@/lib/api/client";
 import { getSaleDetail } from "@/lib/api/sales";
 import type { Customer, SinglePaymentMethod } from "@/lib/api/types";
-import { prepareDeliveryNotePrintWindow, printDeliveryNote } from "@/lib/printing/delivery-note";
-import { downloadSaleReceiptPdf, openSaleReceiptPdfPreview, prepareSaleReceiptPrintWindow } from "@/lib/printing/sale-receipt";
+import { downloadDeliveryNotePdf } from "@/lib/printing/delivery-note";
+import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { formatCurrency } from "@/lib/utils";
 
 const methods = {
@@ -148,24 +149,18 @@ export function CustomerAccount({
     setMethod("cash");
     setReference(crypto.randomUUID());
   };
-  const printRemittance = async (saleId: string) => {
-    const printWindow = prepareDeliveryNotePrintWindow();
+  const downloadRemittance = async (saleId: string) => {
     try {
-      await printDeliveryNote(await getSaleDetail(saleId), { printWindow });
+      downloadDeliveryNotePdf(await getSaleDetail(saleId));
     } catch {
-      printWindow?.close();
-      toast.error("No se pudo generar el remito");
+      toast.error("No se pudo descargar el remito");
     }
   };
-  const printInvoice = async (saleId: string) => {
-    const printWindow = prepareSaleReceiptPrintWindow();
+  const downloadInvoice = async (saleId: string) => {
     try {
-      const sale = await getSaleDetail(saleId);
-      const printed = await openSaleReceiptPdfPreview(sale, { printWindow });
-      if (!printed) await downloadSaleReceiptPdf(sale);
+      await downloadSaleReceiptPdf(await getSaleDetail(saleId));
     } catch {
-      printWindow?.close();
-      toast.error("No se pudo imprimir la factura");
+      toast.error("No se pudo descargar la factura");
     }
   };
 
@@ -385,13 +380,16 @@ export function CustomerAccount({
                           </div>
 
                           <div className="mt-4 flex flex-wrap gap-2">
-                            {sale.source === "milan" && <Button size="sm" variant="outline" onClick={() => void printRemittance(sale.sourceId)}>
-                              <FileText className="h-4 w-4" />Imprimir remito
+                            {sale.source === "milan" && <Button size="sm" variant="outline" onClick={() => void downloadRemittance(sale.sourceId)}>
+                              <FileText className="h-4 w-4" />Descargar remito PDF
                             </Button>}
                             {sale.source === "milan" && sale.billingStatus === "billed" && sale.invoiceType === "fiscal_ticket" && (
-                              <Button size="sm" variant="outline" onClick={() => void printInvoice(sale.sourceId)}>
-                                <ReceiptText className="h-4 w-4" />Imprimir factura
-                              </Button>
+                              <>
+                                <Button size="sm" variant="outline" onClick={() => void downloadInvoice(sale.sourceId)}>
+                                  <ReceiptText className="h-4 w-4" />Descargar factura PDF
+                                </Button>
+                                <SaleCreditNoteButton saleId={sale.sourceId} />
+                              </>
                             )}
                             {sale.source === "milan" && sale.billingStatus !== "billed" && (
                               <Button size="sm" variant="outline" onClick={() => setInvoiceSaleId(sale.id)} disabled={receipt.isPending}>

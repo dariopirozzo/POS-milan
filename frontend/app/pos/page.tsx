@@ -5,22 +5,28 @@ import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
 import { ProductSearch } from "@/components/pos/product-search";
+import { ThermalSalePrintButton } from "@/components/thermal-sale-print-button";
+import { isCreditableInvoice, SaleCreditNoteButton } from "@/components/sale-credit-note";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalPanel } from "@/components/ui/modal";
-import { Card } from "@/components/ui/card";
-import { LoadingState } from "@/components/ui/spinner";
-import { ApiError, type CreateSaleInput } from "@/lib/api";
+import { ApiError, type CreateSaleInput, type Product } from "@/lib/api";
 import { useCashRegisterOverview, useOpenCashRegister } from "@/lib/hooks/use-cash-register";
 import { createSaleReceiptPreview, downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { useProducts } from "@/lib/hooks/use-products";
 import { useCreateSale } from "@/lib/hooks/use-sales";
-import { getPendingQueuedSalesCount, queueOfflineSale } from "@/lib/offline/sales-queue";
+import { getCachedProducts, getPendingQueuedSalesCount, queueOfflineSale } from "@/lib/offline/sales-queue";
 import { useStore } from "@/store/useStore";
 
 const MAX_SALE_UNITS = 100;
 
 export default function PosPage() {
   const { data: products, isLoading } = useProducts();
+  const [cachedProducts, setCachedProducts] = useState<Product[]>([]);
+  const [resolvedProducts, setResolvedProducts] = useState<Record<string, Product>>({});
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => setCachedProducts(getCachedProducts()));
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
   const createSale = useCreateSale();
   const cashRegisterOverview = useCashRegisterOverview();
   const openCashRegister = useOpenCashRegister();
@@ -28,12 +34,11 @@ export default function PosPage() {
     useStore();
   const openingCashPromiseRef = useRef<Promise<void> | null>(null);
   const previewCleanupRef = useRef<(() => void) | null>(null);
-  const receiptIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [receiptPreview, setReceiptPreview] = useState<{ url: string; fileName: string } | null>(null);
+  const [receiptPreview, setReceiptPreview] = useState<{ url: string; fileName: string; sale: Parameters<typeof createSaleReceiptPreview>[0] } | null>(null);
   const cartUnits = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
   const productMap = useMemo(
-    () => new Map((products ?? []).map((product) => [product.id, product])),
-    [products],
+    () => new Map([...((products ?? cachedProducts).map((product) => [product.id, product] as const)), ...Object.values(resolvedProducts).map((product) => [product.id, product] as const)]),
+    [products, cachedProducts, resolvedProducts],
   );
 
   const closeReceiptPreview = useCallback(() => {
@@ -94,36 +99,20 @@ export default function PosPage() {
         return false;
       }
 
-      if (latest.stock <= 0) {
-        removeFromCart(item.product.id);
-        toast.error(`${latest.name} no tiene stock disponible. Lo saqué del carrito.`);
-        return false;
-      }
-
-      if (item.quantity > latest.stock) {
-        updateQuantity(item.product.id, latest.stock);
-        toast.error(
-          `${latest.name} solo tiene ${latest.stock} unidades disponibles. Ajusté la cantidad en el carrito.`,
-        );
-        return false;
-      }
     }
 
     return true;
   };
 
-  const handleAddProduct = async (productId: string) => {
+  const handleAddProduct = async (product: Product): Promise<boolean> => {
     if (cartUnits >= MAX_SALE_UNITS) {
       toast.error(`Solo se permiten hasta ${MAX_SALE_UNITS} unidades por venta.`);
-      return;
+      return false;
     }
 
-    const latest = productMap.get(productId);
-
-    if (!latest) {
-      toast.error("El producto ya no está disponible.");
-      return;
-    }
+    const latest = product;
+    const productId = product.id;
+    setResolvedProducts((previous) => ({ ...previous, [productId]: product }));
 
     const cartItem = cart.find((item) => item.product.id === productId);
     const nextQuantity = (cartItem?.quantity ?? 0) + 1;
@@ -132,22 +121,17 @@ export default function PosPage() {
 
     if (remainingUnits <= 0) {
       toast.error(`Solo se permiten hasta ${MAX_SALE_UNITS} unidades por venta.`);
-      return;
+      return false;
     }
 
-    if (latest.stock < nextQuantity || nextQuantity > remainingUnits) {
-      toast.error(
-        nextQuantity > remainingUnits
-          ? `Solo se permiten hasta ${MAX_SALE_UNITS} unidades por venta.`
-          : latest.stock > 0
-            ? `${latest.name} solo tiene ${latest.stock} unidades disponibles.`
-            : `${latest.name} no tiene stock disponible.`,
-      );
-      return;
+    if (nextQuantity > remainingUnits) {
+      toast.error(`Solo se permiten hasta ${MAX_SALE_UNITS} unidades por venta.`);
+      return false;
     }
 
     await ensureCashRegisterOpen();
     addToCart(latest);
+    return true;
   };
 
   const handleUpdateQuantity = (productId: string, quantity: number) => {
@@ -159,16 +143,10 @@ export default function PosPage() {
       return;
     }
 
-    if (latest.stock <= 0) {
-      removeFromCart(productId);
-      toast.error(`${latest.name} se quedó sin stock. Lo saqué del carrito.`);
-      return;
-    }
-
     const currentItem = cart.find((item) => item.product.id === productId);
     const currentQuantity = currentItem?.quantity ?? 0;
     const otherUnits = cartUnits - currentQuantity;
-    const maxAllowedQuantity = Math.max(0, Math.min(latest.stock, MAX_SALE_UNITS - otherUnits));
+    const maxAllowedQuantity = Math.max(0, MAX_SALE_UNITS - otherUnits);
     const nextQuantity = Math.max(1, Math.min(quantity, maxAllowedQuantity));
 
     if (quantity > nextQuantity) {
@@ -178,11 +156,7 @@ export default function PosPage() {
       }
 
       if (nextQuantity < quantity) {
-        toast.error(
-          nextQuantity === latest.stock
-            ? `${latest.name} solo tiene ${latest.stock} unidades disponibles.`
-            : `Solo se permiten hasta ${MAX_SALE_UNITS} unidades por venta.`,
-        );
+        toast.error(`Solo se permiten hasta ${MAX_SALE_UNITS} unidades por venta.`);
       }
     }
 
@@ -245,7 +219,7 @@ export default function PosPage() {
         const preview = await createSaleReceiptPreview(sale);
         previewCleanupRef.current?.();
         previewCleanupRef.current = preview.cleanup ?? null;
-        setReceiptPreview({ url: preview.url, fileName: preview.fileName });
+        setReceiptPreview({ url: preview.url, fileName: preview.fileName, sale });
       } catch {
         try {
           await downloadSaleReceiptPdf(sale);
@@ -316,24 +290,20 @@ export default function PosPage() {
       headerBadge={`${cartUnits} ${cartUnits === 1 ? "unidad" : "unidades"}`}
       headerBadgeTooltip="Cantidad total de unidades agregadas a la venta actual, sumando las cantidades de todos los productos."
     >
-      {isLoading ? (
-        <Card><LoadingState label="Preparando el punto de venta..." /></Card>
-      ) : (
         <ProductSearch
-          products={products ?? []}
+          products={products ?? cachedProducts}
           cart={cart}
           total={cartTotal()}
           cartUnits={cartUnits}
           isCatalogLoading={isLoading}
           isSubmitting={createSale.isPending}
-          onAddProduct={(product) => handleAddProduct(product.id)}
+          onAddProduct={handleAddProduct}
           onUpdateQuantity={handleUpdateQuantity}
           onUpdatePrice={handleUpdatePrice}
           onRemove={removeFromCart}
           onClearCart={clearCart}
           onCheckout={handleCheckout}
         />
-      )}
 
       {receiptPreview ? (
         <Modal label="Vista previa de ticket" onClose={closeReceiptPreview}>
@@ -341,20 +311,8 @@ export default function PosPage() {
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] p-3 sm:px-5 sm:py-4">
               <p className="text-sm font-semibold text-[var(--foreground)]">Vista previa de ticket</p>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    try {
-                      receiptIframeRef.current?.contentWindow?.focus();
-                      receiptIframeRef.current?.contentWindow?.print();
-                    } catch {
-                      window.open(receiptPreview.url, "_blank", "noopener,noreferrer");
-                    }
-                  }}
-                >
-                  Imprimir
-                </Button>
+                <ThermalSalePrintButton sale={receiptPreview.sale} />
+                {isCreditableInvoice(receiptPreview.sale.fiscalInvoice) && <SaleCreditNoteButton saleId={receiptPreview.sale.id} />}
                 <Button
                   type="button"
                   variant="outline"
@@ -367,13 +325,12 @@ export default function PosPage() {
                     link.remove();
                   }}
                 >
-                  Descargar
+                  Descargar PDF
                 </Button>
                 <Button type="button" onClick={closeReceiptPreview}>Cerrar</Button>
               </div>
             </div>
             <iframe
-              ref={receiptIframeRef}
               title="Vista previa del ticket"
               src={receiptPreview.url}
               className="min-h-0 w-full flex-1 border-0"

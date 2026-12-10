@@ -18,7 +18,6 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { MilanWordmark } from "@/components/layout/milan-wordmark";
 import { getBootstrapStatus, login, registerInitialUser } from "@/lib/api";
-import { getProducts } from "@/lib/api/products";
 import { getStoredAuthSession, setStoredAuthSession } from "@/lib/auth/session";
 
 export default function LoginPage() {
@@ -98,13 +97,6 @@ export default function LoginPage() {
         : await login({ email, password });
 
       setStoredAuthSession(session);
-
-      // Warm product cache right after login so POS and product search can work offline.
-      try {
-        await getProducts();
-      } catch {
-        // Non-blocking by design: login should continue even if warmup fails.
-      }
 
       toast.success(requiresSetup ? "Cuenta inicial creada" : "Bienvenido nuevamente");
       router.replace(nextPath);

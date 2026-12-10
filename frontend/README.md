@@ -81,6 +81,11 @@ All API calls live in [`/lib/api`](./lib/api):
 - `GET /analytics/profit-products`
 - plus purchases and cash-register endpoints.
 
+La lista de productos solicita al servidor solo la página visible y envía la
+búsqueda y la categoría como filtros. El catálogo completo se sincroniza por
+separado en segundo plano para el POS y el uso sin conexión. Si la lista recurre
+a la copia local, muestra un aviso y pagina esa copia.
+
 ## Scanner + OCR
 
 - POS now uses USB keyboard-wedge scanners and manual barcode input.
@@ -126,3 +131,20 @@ For local production builds, this repo now includes `.env.production` pointing t
 - `/purchases`
 - `/cash-register`
 - `/settings`
+
+## Impresión térmica en Windows
+
+El botón **Imprimir en térmica** envía los comprobantes de venta por ESC/POS a la impresora elegida en el asistente. Se puede usar desde el cierre de una venta y desde el detalle de ventas. El alto sigue al contenido y se agregan 8 mm al final para el corte manual.
+
+1. En Windows de 64 bits, abrir `PosMilanThermal.exe` en la computadora donde está instalada la impresora. El ejecutable autocontenido se prepara con el comando de este apartado.
+2. En el primer inicio, pegar la URL con la que se abre POS Milan. El asistente guarda su origen en `%LOCALAPPDATA%\POS Milan\thermal-origin.txt`. Si cambia la dirección, cerrar el asistente y borrar ese archivo para configurarla de nuevo.
+3. Elegir la impresora por el nombre que figura en Windows, por ejemplo `XP-58` o `80160(Cut) Series`. Para volver a elegir, ejecutar `PosMilanThermal.exe --configurar-impresora` o borrar `%LOCALAPPDATA%\POS Milan\thermal-printer.txt` con el asistente cerrado.
+4. Dejar abierta la ventana del asistente, abrir el POS en Chrome o Edge y pulsar **Imprimir en térmica**. Si el navegador solicita permiso de red local, concederlo para la dirección del POS.
+
+Para publicar esta función se debe desplegar el frontend. El asistente se ejecuta en cada PC de caja y conserva su configuración local.
+
+Compilar el asistente desde la raíz con el SDK de .NET 10:
+
+```sh
+dotnet publish scripts/thermal-print/windows/PosMilanThermal.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/thermal-windows
+```

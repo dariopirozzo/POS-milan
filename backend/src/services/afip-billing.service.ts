@@ -9,7 +9,10 @@ import type { SaleTicketPayload } from '../utils/receipt';
 import { roundAmount, type FiscalInvoice } from '../utils/sales';
 import { getArcaConnection, getArcaEnvironment, getArcaSalesPoints, type ArcaSalesOrigin } from './arca-client';
 
-type Connection = ReturnType<typeof getArcaConnection> & { pointOfSale: number };
+type Connection = ReturnType<typeof getArcaConnection> & {
+  pointOfSale: number;
+  issuer?: Pick<IBusiness, 'address' | 'grossIncomeRegistration' | 'activityStartDate'>;
+};
 type ArcaMessage = { Code?: number; Msg?: string };
 type ConsultedVoucher = Pick<ArcaVoucher,
   'PtoVta' | 'CbteTipo' | 'CbteDesde' | 'CbteHasta' | 'CbteFch' | 'DocTipo' | 'DocNro' |
@@ -21,11 +24,26 @@ type ConsultedVoucher = Pick<ArcaVoucher,
   FchVto?: string;
   EmisionTipo?: string;
   Iva?: { AlicIva?: NonNullable<ArcaVoucher['Iva']> };
+  Tributos?: { Tributo?: NonNullable<ArcaVoucher['Tributos']> };
+  CbtesAsoc?: { CbteAsoc?: NonNullable<ArcaVoucher['CbtesAsoc']> };
   Observaciones?: { Obs?: ArcaMessage[] };
 };
 
 const REPLAY_DELAY_MS = 120_000;
 const ARCA_RESPONSE_TIMEOUT_MS = 20_000;
+const creditNoteTypes = new Map([[1, 3], [6, 8], [11, 13], [51, 53]]);
+export type CreditableInvoice = Pick<FiscalInvoice,
+  'provider' | 'issuerCuit' | 'pointOfSale' | 'voucherType' | 'voucherNumber' | 'cae' | 'total' | 'fiscalDate'
+> & Partial<Pick<FiscalInvoice, 'documentType' | 'documentNumber'>>;
+
+export function creditNoteOperationKey(saleId: string) {
+  return `credit-note:${saleId}`;
+}
+
+export function canCreditInvoice<T extends CreditableInvoice>(invoice?: T | null): invoice is T {
+  return invoice?.provider === 'arca' && /^\d{14}$/.test(invoice.cae) && Number(invoice.cae) > 0 &&
+    creditNoteTypes.has(invoice.voucherType);
+}
 
 const fiscalDay = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires',
@@ -81,6 +99,7 @@ function resolveVoucherType(receiver: ReturnType<typeof resolveReceiver>) {
 }
 
 const wsfeVatIds = new Map<number, number>([[0, 3], [10.5, 4], [21, 5], [27, 6], [5, 8], [2.5, 9]]);
+const vatRateById = new Map(Array.from(wsfeVatIds, ([rate, id]) => [id, rate]));
 
 function voucherAmounts(total: number, voucherType: number, taxRate: number, items: SaleTicketPayload['items'] = []) {
   const common = { ImpTotal: total, ImpTotConc: 0, ImpNeto: total, ImpOpEx: 0, ImpIVA: 0, ImpTrib: 0 };
@@ -148,10 +167,17 @@ function buildInvoice(
     provider: 'arca',
     issuerCuit: context.cuit,
     issuerName: context.issuerName ?? undefined,
+    issuerGrossIncomeRegistration: context.issuer?.grossIncomeRegistration,
+    issuerActivityStartDate: context.issuer?.activityStartDate,
+    issuerVatLabel: [11, 13].includes(request.CbteTipo) ? 'RESPONSABLE MONOTRIBUTO' : 'IVA RESPONSABLE INSCRIPTO',
     vatAmount: request.ImpIVA,
     netAmount: request.ImpNeto,
+    vatBreakdown: request.Iva?.flatMap(({ Id, BaseImp, Importe }) => {
+      const rate = vatRateById.get(Id);
+      return rate === undefined ? [] : [{ rate, netAmount: BaseImp, vatAmount: Importe }];
+    }),
     fiscalDate: isoDate(request.CbteFch),
-    ...(request.CbteTipo === 51 ? { legend: 'OPERACIÓN SUJETA A RETENCIÓN' } : {}),
+    ...([51, 53].includes(request.CbteTipo) ? { legend: 'OPERACIÓN SUJETA A RETENCIÓN' } : {}),
     pointOfSale: request.PtoVta,
     voucherType: request.CbteTipo,
     voucherNumber: request.CbteDesde,
@@ -179,7 +205,7 @@ function duplicateKey(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 }
 
-function pendingError(message = 'La serie fiscal tiene una emisión pendiente. Reintentá la venta original para consultar su CAE.') {
+function pendingError(message = 'La serie fiscal tiene una emisión pendiente. Reintentá la operación original para consultar su CAE.') {
   return new AppError(message, 409);
 }
 
@@ -210,17 +236,23 @@ async function latestNumber(context: Connection, voucherType: number, point = co
   return Number(last.cbteNro);
 }
 
-async function recoverInvoice(context: Connection, attempt: { _id: Types.ObjectId; request: ArcaVoucher }) {
-  const request = attempt.request;
+async function consultVoucher(context: Connection, reference: { number: number; point: number; type: number }) {
   // The high-level lookup in 2.0.2 discards Errors when ResultGet is missing.
   const raw = await arcaRequest(() => context.authenticated(() => context.client.genericService.call(
     ArcaServiceNames.WSFE, 'FECompConsultar', {
-      FeCompConsReq: { CbteNro: request.CbteDesde, PtoVta: request.PtoVta, CbteTipo: request.CbteTipo },
+      FeCompConsReq: { CbteNro: reference.number, PtoVta: reference.point, CbteTipo: reference.type },
     },
-  )), 'ARCA no respondió a la consulta de una emisión pendiente') as {
+  )), 'ARCA no respondió a la consulta del comprobante') as {
     FECompConsultarResult?: { ResultGet?: ConsultedVoucher; Errors?: { Err?: ArcaMessage[] } };
   };
-  const response = raw.FECompConsultarResult;
+  return raw.FECompConsultarResult;
+}
+
+async function recoverInvoice(context: Connection, attempt: { _id: Types.ObjectId; request: ArcaVoucher }) {
+  const request = attempt.request;
+  const response = await consultVoucher(context, {
+    number: request.CbteDesde, point: request.PtoVta, type: request.CbteTipo,
+  });
   const found = response?.ResultGet;
   if (!found) {
     const absent = response?.Errors?.Err?.some(({ Code }) => Number(Code) === 602);
@@ -237,7 +269,7 @@ async function recoverInvoice(context: Connection, attempt: { _id: Types.ObjectI
       sentAt: { $lte: new Date(Date.now() - REPLAY_DELAY_MS) },
     }, { $set: { sentAt: new Date() } });
     if (!replay.modifiedCount) {
-      throw pendingError('ARCA aún no informa el comprobante. Esperá dos minutos desde el envío y reintentá la venta original.');
+      throw pendingError('ARCA aún no informa el comprobante. Esperá dos minutos desde el envío y reintentá la operación original.');
     }
 
     // Replay the identical payload and number. Never allocate another number for an uncertain attempt.
@@ -252,7 +284,8 @@ async function recoverInvoice(context: Connection, attempt: { _id: Types.ObjectI
       fields.some((field) => typeof request[field] === 'number'
         ? found[field] == null || Number(found[field]) !== request[field]
         : String(found[field]) !== String(request[field])) ||
-      !sameAliquots(request.Iva ?? [], found.Iva?.AlicIva ?? [])) {
+      !sameAliquots(request.Iva ?? [], found.Iva?.AlicIva ?? []) ||
+      (request.CbtesAsoc && !sameAssociatedInvoice(request.CbtesAsoc[0], found.CbtesAsoc?.CbteAsoc))) {
     throw pendingError('El comprobante hallado en ARCA difiere de la solicitud guardada. Conciliá la serie antes de volver a emitir.');
   }
   const invoice = buildInvoice(context, request, String(found.CodAutorizacion ?? ''), String(found.FchVto ?? ''), found.Observaciones?.Obs);
@@ -260,12 +293,24 @@ async function recoverInvoice(context: Connection, attempt: { _id: Types.ObjectI
   return invoice;
 }
 
+function sameAssociatedInvoice(
+  expected: NonNullable<ArcaVoucher['CbtesAsoc']>[number],
+  received: NonNullable<ArcaVoucher['CbtesAsoc']> | undefined,
+) {
+  return received?.length === 1 && received.some((row) =>
+    Number(row.Tipo) === expected.Tipo && Number(row.PtoVta) === expected.PtoVta &&
+    Number(row.Nro) === expected.Nro && (!row.Cuit || String(row.Cuit) === expected.Cuit) &&
+    (!row.CbteFch || String(row.CbteFch) === expected.CbteFch),
+  );
+}
+
 async function issueVoucher(
   context: Connection,
   operationKey: string,
-  buildRequest: () => Omit<ArcaVoucher, 'CbteDesde' | 'CbteHasta'>,
+  buildRequest: () => Omit<ArcaVoucher, 'CbteDesde' | 'CbteHasta'> | Promise<Omit<ArcaVoucher, 'CbteDesde' | 'CbteHasta'>>,
   beforeSubmit?: () => Promise<void>,
   replaceRecipient = false,
+  creditNoteReason?: string,
 ): Promise<FiscalInvoice> {
   await ArcaAttempt.init();
   const seriesPrefix = `${context.environment}:${context.cuit}:`;
@@ -292,11 +337,15 @@ async function issueVoucher(
       throw new AppError('La emisión de ARCA en producción todavía está deshabilitada', 503);
     }
     if (!context.issuerName) throw new AppError('Configurá la razón social en ARCA_ISSUER_NAME', 503);
+    if (!context.issuer?.address?.trim() || !context.issuer.grossIncomeRegistration?.trim() ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(context.issuer.activityStartDate ?? '')) {
+      throw new AppError('Completá domicilio, Ingresos Brutos e inicio de actividades del emisor', 503);
+    }
   }
 
-  const baseRequest = buildRequest();
+  const baseRequest = await buildRequest();
   const series = `${seriesPrefix}${context.pointOfSale}:${baseRequest.CbteTipo}`;
-  const attempt = await ArcaAttempt.create({ operationKey, series, current: true, state: 'pending' })
+  const attempt = await ArcaAttempt.create({ operationKey, series, current: true, state: 'pending', creditNoteReason })
     .catch((error: unknown) => {
       if (duplicateKey(error)) throw pendingError();
       throw error;
@@ -332,7 +381,7 @@ async function submitStoredVoucher(
 ): Promise<FiscalInvoice> {
   const result = await arcaRequest(
     () => context.client.electronicBillingService.createVoucher(request),
-    'ARCA no confirmó el resultado de la emisión. Reintentá la venta para consultar el mismo comprobante.',
+    'ARCA no confirmó el resultado de la emisión. Reintentá la operación para consultar el mismo comprobante.',
   );
   const voucherNumber = request.CbteDesde;
   const detail = result.response.FeDetResp?.FECAEDetResponse?.[0];
@@ -391,7 +440,63 @@ function baseVoucher(
 }
 
 function issuanceConnection(business: IBusiness, salesOrigin: ArcaSalesOrigin): Connection {
-  return { ...getArcaConnection(business), pointOfSale: getArcaSalesPoints()[salesOrigin] };
+  return { ...getArcaConnection(business), pointOfSale: getArcaSalesPoints()[salesOrigin], issuer: business };
+}
+
+async function creditNoteVoucher(context: Connection, saleId: string, invoice: CreditableInvoice) {
+  const attempt = await ArcaAttempt.findOne({ operationKey: `sale:${saleId}`, state: 'approved' });
+  if (attempt && !attempt.series.startsWith(`${context.environment}:${context.cuit}:`)) {
+    throw new AppError('La factura se emitió en otro ambiente o con otro CUIT de ARCA', 409);
+  }
+  // Older invoices may have a CAE on the sale but no locally stored WSFE request.
+  const consulted = attempt?.request ? undefined : (await consultVoucher(context, {
+    number: invoice.voucherNumber, point: invoice.pointOfSale, type: invoice.voucherType,
+  }))?.ResultGet;
+  const original = attempt?.request ?? consulted;
+  const cae = attempt?.request ? attempt.invoice?.cae : consulted?.CodAutorizacion;
+  if (!original || String(cae) !== invoice.cae ||
+      (consulted && (consulted.Resultado !== 'A' || consulted.EmisionTipo !== 'CAE')) ||
+      Number(original.PtoVta) !== invoice.pointOfSale || Number(original.CbteTipo) !== invoice.voucherType ||
+      Number(original.CbteDesde) !== invoice.voucherNumber || Number(original.CbteHasta) !== invoice.voucherNumber ||
+      (invoice.documentType != null && Number(original.DocTipo) !== invoice.documentType) ||
+      (invoice.documentNumber != null && Number(original.DocNro) !== invoice.documentNumber) ||
+      Number(original.ImpTotal) !== invoice.total || !/^\d{8}$/.test(original.CbteFch) ||
+      (invoice.fiscalDate && isoDate(original.CbteFch) !== invoice.fiscalDate)) {
+    throw new AppError('No se pudo verificar la factura original en el ambiente de ARCA configurado', 409);
+  }
+  if (Number(original.Concepto) !== 1 || original.MonId !== 'PES' || Number(original.MonCotiz) !== 1) {
+    throw new AppError('Esta emisión admite facturas de productos en pesos argentinos', 400);
+  }
+  const condition = Number(original.CondicionIVAReceptorId || (Number(original.DocTipo) === 99 ? 5 : 0));
+  if (!condition) throw new AppError('ARCA no devolvió la condición de IVA del receptor de la factura', 409);
+  return {
+    CantReg: 1,
+    PtoVta: context.pointOfSale,
+    CbteTipo: creditNoteTypes.get(invoice.voucherType)!,
+    Concepto: 1,
+    DocTipo: Number(original.DocTipo),
+    DocNro: Number(original.DocNro),
+    CondicionIVAReceptorId: condition,
+    CbteFch: formatFiscalDate(new Date()),
+    ImpTotal: Number(original.ImpTotal),
+    ImpTotConc: Number(original.ImpTotConc),
+    ImpNeto: Number(original.ImpNeto),
+    ImpOpEx: Number(original.ImpOpEx),
+    ImpTrib: Number(original.ImpTrib),
+    ImpIVA: Number(original.ImpIVA),
+    Iva: attempt?.request?.Iva ?? consulted?.Iva?.AlicIva?.map(({ Id, BaseImp, Importe }) => ({
+      Id: Number(Id), BaseImp: Number(BaseImp), Importe: Number(Importe),
+    })),
+    Tributos: attempt?.request?.Tributos ?? consulted?.Tributos?.Tributo?.map(({ Id, Desc, BaseImp, Alic, Importe }) => ({
+      Id: Number(Id), Desc, BaseImp: Number(BaseImp), Alic: Number(Alic), Importe: Number(Importe),
+    })),
+    MonId: 'PES',
+    MonCotiz: 1,
+    CbtesAsoc: [{
+      Tipo: invoice.voucherType, PtoVta: invoice.pointOfSale, Nro: invoice.voucherNumber,
+      Cuit: String(context.cuit), CbteFch: String(original.CbteFch),
+    }],
+  };
 }
 
 export class AfipBillingService {
@@ -432,6 +537,16 @@ export class AfipBillingService {
         fiscalInvoice,
       },
     };
+  }
+
+  async createCreditNote(business: IBusiness, saleId: string, invoice: CreditableInvoice, reason: string) {
+    const context = { ...getArcaConnection(business), pointOfSale: invoice.pointOfSale, issuer: business };
+    if (invoice.issuerCuit && invoice.issuerCuit !== context.cuit) {
+      throw new AppError('La factura pertenece a otro CUIT emisor', 409);
+    }
+    return issueVoucher(context, creditNoteOperationKey(saleId), () =>
+      creditNoteVoucher(context, saleId, invoice), undefined, false, reason,
+    );
   }
 
   async diagnose(business: IBusiness) {

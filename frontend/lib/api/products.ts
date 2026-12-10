@@ -1,6 +1,7 @@
-import { apiRequest } from "@/lib/api/client";
+import { ApiError, apiRequest } from "@/lib/api/client";
 import type { Product, VatTreatment } from "@/lib/api/types";
 import { cacheProductsLocally, getCachedProducts } from "@/lib/offline/sales-queue";
+import { matchesSearchTokens } from "@/lib/utils";
 
 export type CreateProductInput = Omit<Product, "id" | "soldCount">;
 
@@ -47,6 +48,22 @@ type ProductListResponse =
     };
 
 const PRODUCTS_PAGE_SIZE = 500;
+
+export type ProductPage = {
+  items: Product[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  offline: boolean;
+};
+
+export type ProductPageOptions = {
+  page: number;
+  limit: number;
+  search?: string;
+  category?: string;
+};
 
 function mapProduct(product: BackendProduct): Product {
   const price = Number(product.price ?? 0);
@@ -123,6 +140,7 @@ export async function getProducts(signal?: AbortSignal) {
     return mapped;
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof ApiError) throw error;
     const fallback = getCachedProducts();
     if (fallback.length > 0) {
       return fallback.map(mapProduct);
@@ -130,6 +148,50 @@ export async function getProducts(signal?: AbortSignal) {
 
     throw error;
   }
+}
+
+export async function getProductsPage(options: ProductPageOptions, signal?: AbortSignal): Promise<ProductPage> {
+  const params = new URLSearchParams({ page: String(options.page), limit: String(options.limit) });
+  if (options.search?.trim()) params.set("search", options.search.trim());
+  if (options.category) params.set("category", options.category);
+
+  let response: {
+      items: BackendProduct[];
+      total: number;
+      page: number;
+      limit: number;
+      totalPages: number;
+    };
+  try {
+    response = await apiRequest<typeof response>(`/products?${params}`, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    const offline = typeof navigator !== "undefined" && !navigator.onLine;
+    if (error instanceof ApiError || (!offline && !(error instanceof TypeError))) throw error;
+    const cached = getCachedProducts();
+    if (!cached.length) throw error;
+    const filtered = cached.filter(product => {
+      const category = product.category?.trim() || "SIN RUBRO";
+      if (options.category && category !== options.category) return false;
+      return !options.search?.trim() || matchesBarcode(product, options.search)
+        || matchesSearchTokens(options.search, product.name, product.supplier ?? "", category);
+    });
+    const totalPages = Math.ceil(filtered.length / options.limit);
+    const page = Math.min(options.page, Math.max(1, totalPages));
+    const start = (page - 1) * options.limit;
+    return {
+      items: filtered.slice(start, start + options.limit),
+      total: filtered.length,
+      page,
+      limit: options.limit,
+      totalPages,
+      offline: true,
+    };
+  }
+  if (options.page > Math.max(1, response.totalPages)) {
+    return getProductsPage({ ...options, page: Math.max(1, response.totalPages) }, signal);
+  }
+  return { ...response, items: response.items.map(mapProduct), offline: false };
 }
 
 export function matchesBarcode(product: Pick<BackendProduct, "barcode" | "alternateBarcodes">, code: string) {
@@ -147,14 +209,25 @@ export function isSaphirusProduct(product: Pick<Product, "supplier" | "name" | "
 export async function getProductByBarcode(barcode: string, signal?: AbortSignal) {
   const normalized = barcode.trim().replace(/\s+/g, "");
   const response = await apiRequest<ProductListResponse>(
-    `/products?limit=10&search=${encodeURIComponent(normalized)}`,
-    { signal },
+    `/products?limit=10&search=${encodeURIComponent(normalized)}&barcode=${encodeURIComponent(normalized)}`,
+    { signal, timeoutMs: 5000 },
   );
   const items = Array.isArray(response) ? response : response.items ?? [];
   const match = items.find(
     (product) => matchesBarcode(product, normalized),
   );
   return match ? mapProduct(match) : null;
+}
+
+export async function resolveScannedProduct(barcode: string, cachedProducts: Product[]) {
+  try {
+    return { product: await getProductByBarcode(barcode), offline: false };
+  } catch (error) {
+    const networkError = (typeof navigator !== "undefined" && !navigator.onLine) || error instanceof TypeError ||
+      (error instanceof Error && /tiempo de espera|timeout|network|failed to fetch/i.test(error.message));
+    if (!networkError || error instanceof ApiError) throw error;
+    return { product: cachedProducts.find((product) => matchesBarcode(product, barcode)) ?? null, offline: true };
+  }
 }
 
 export async function generateProductBarcode() {

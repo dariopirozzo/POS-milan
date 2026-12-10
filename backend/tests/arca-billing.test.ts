@@ -12,10 +12,12 @@ import { Business } from '../src/models/Business';
 import { CashRegisterSession } from '../src/models/CashRegisterSession';
 import { Customer } from '../src/models/Customer';
 import { Product } from '../src/models/Product';
+import { Sale } from '../src/models/Sale';
 import { afipBillingService } from '../src/services/afip-billing.service';
+import { salesHistoryService } from '../src/services/sales-history.service';
 import { salesService } from '../src/services/sales.service';
 import { buildArcaQrUrl } from '../src/utils/arca-qr';
-import type { SaleTicketPayload } from '../src/utils/receipt';
+import { buildSaleTicketHtml, type SaleTicketPayload } from '../src/utils/receipt';
 
 test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'milan-arca-'));
@@ -48,7 +50,14 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
     serverSelectionTimeoutMS: 3000,
   });
 
-  const business = new Business({ name: 'Milan', address: 'Dirección de prueba', taxRate: 21, arcaCuil: '20-11111111-2' });
+  const business = new Business({
+    name: 'Milan',
+    address: 'Dirección de prueba',
+    taxRate: 21,
+    arcaCuil: '20-11111111-2',
+    grossIncomeRegistration: '20-11111111-2',
+    activityStartDate: '2022-11-01',
+  });
   const input = () => ({
     business,
     saleId: String(new Types.ObjectId()),
@@ -66,6 +75,7 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
   let reject = false;
   let rejectRecipient = false;
   let found: ArcaVoucher | undefined;
+  let wrongAssociatedInvoice = false;
   let releaseSubmission: (() => void) | undefined;
   let onSubmission: (() => void) | undefined;
 
@@ -102,12 +112,16 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
   t.mock.method(GenericService.prototype, 'call', async (_service, method, params) => {
     assert.equal(method, 'FECompConsultar');
     assert.equal(params.FeCompConsReq.CbteNro, submitted?.CbteDesde);
-    if (!found || found.CbteDesde !== submitted?.CbteDesde) {
+    if (!found || found.CbteDesde !== params.FeCompConsReq.CbteNro ||
+        found.CbteTipo !== params.FeCompConsReq.CbteTipo || found.PtoVta !== params.FeCompConsReq.PtoVta) {
       return { FECompConsultarResult: { Errors: { Err: [{ Code: 602 }] } } };
     }
     return { FECompConsultarResult: { ResultGet: {
       ...found, Resultado: 'A', CodAutorizacion: cae, FchVto: '20261201', EmisionTipo: 'CAE',
       Iva: { AlicIva: found.Iva },
+      CbtesAsoc: { CbteAsoc: wrongAssociatedInvoice
+        ? found.CbtesAsoc?.map((row) => ({ ...row, Nro: row.Nro + 1 }))
+        : found.CbtesAsoc },
     } } };
   });
 
@@ -187,6 +201,7 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
     ];
     const result = await afipBillingService.createFiscalInvoice(sale);
     assert.equal(result.fiscalInvoice.voucherType, 1);
+    assert.deepEqual(result.fiscalInvoice.vatBreakdown, [{ rate: 21, netAmount: 90, vatAmount: 18.9 }]);
     assert.equal(submitted?.ImpNeto, 90);
     assert.equal(submitted?.ImpIVA, 18.9);
     assert.equal(submitted?.ImpOpEx, 27);
@@ -201,6 +216,19 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
       await assert.rejects(afipBillingService.createFiscalInvoice(input()), /producción todavía está deshabilitada/);
     } finally {
       process.env.ARCA_ENVIRONMENT = 'homologation';
+    }
+  });
+
+  await t.test('producción habilitada exige completar los datos fiscales antes de enviar', async () => {
+    const sale = input();
+    sale.business = new Business({ name: business.name, address: business.address, arcaCuil: business.arcaCuil });
+    const previousEmissions = emission.mock.callCount();
+    Object.assign(process.env, { ARCA_ENVIRONMENT: 'production', ARCA_ALLOW_PRODUCTION_EMISSION: 'true' });
+    try {
+      await assert.rejects(afipBillingService.createFiscalInvoice(sale), /Ingresos Brutos e inicio de actividades/);
+      assert.equal(emission.mock.callCount(), previousEmissions);
+    } finally {
+      Object.assign(process.env, { ARCA_ENVIRONMENT: 'homologation', ARCA_ALLOW_PRODUCTION_EMISSION: 'false' });
     }
   });
 
@@ -235,6 +263,12 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
       assert.equal(sale.invoiceType, 'fiscal_ticket', paymentMethod);
       assert.equal(sale.billingStatus, 'billed', sale.billingError ?? paymentMethod);
       assert.equal(sale.fiscalInvoice?.total, 121, paymentMethod);
+      assert.equal(sale.fiscalInvoice?.issuerGrossIncomeRegistration, business.grossIncomeRegistration);
+      assert.equal(sale.fiscalInvoice?.issuerActivityStartDate, business.activityStartDate);
+      const html = buildSaleTicketHtml(sale.ticketPayload as SaleTicketPayload);
+      assert.match(html, /DIRECCIÓN DE PRUEBA/);
+      assert.match(html, /IIBB: 20-11111111-2/);
+      assert.match(html, /INICIO DE ACTIVIDADES: 01\/11\/2022/);
     }
     assert.equal(emission.mock.callCount(), initialEmissions + 4);
 
@@ -263,6 +297,124 @@ test('emisión y conciliación con WSFE simulado y MongoDB real', async (t) => {
     } finally {
       reject = false;
     }
+  });
+
+  await t.test('nota de crédito total asociada a la factura, conciliada y guardada una sola vez', async () => {
+    const businessId = String(business._id);
+    const userId = String(new Types.ObjectId());
+    const product = await Product.create({
+      businessId, name: 'Producto para acreditar', cost: 80, price: 121,
+      profitPercentage: 51, stock: 10, minimumStock: 0, vatTreatment: 21,
+    });
+    const items = [{ productId: String(product._id), quantity: 1 }];
+    const { sale: internal } = await salesService.createSale(businessId, userId, { items, paymentMethod: 'cash' });
+    await assert.rejects(salesService.issueCreditNote(businessId, internal.id, 'Devolución'), /factura autorizada/);
+    const { sale } = await salesService.createSale(businessId, userId, { items, paymentMethod: 'transfer' });
+    assert.ok(sale.fiscalInvoice);
+    const invoiceRequest = submitted;
+    assert.ok(invoiceRequest);
+    await assert.rejects(salesService.issueCreditNote(String(new Types.ObjectId()), sale.id, 'Devolución'), /Venta no encontrada/);
+
+    const emissionCount = emission.mock.callCount();
+    failAfterArca = true;
+    try {
+      await assert.rejects(salesService.issueCreditNote(businessId, sale.id, 'Devolución'), /no confirmó el resultado/);
+    } finally {
+      failAfterArca = false;
+    }
+    const creditRequest = submitted;
+    assert.ok(creditRequest);
+    assert.equal(creditRequest.CbteTipo, 8);
+    assert.equal(creditRequest.CbteDesde, 1);
+    assert.equal(creditRequest.PtoVta, invoiceRequest.PtoVta);
+    assert.deepEqual(creditRequest.CbtesAsoc, [{
+      Tipo: 6, PtoVta: invoiceRequest.PtoVta, Nro: invoiceRequest.CbteDesde,
+      Cuit: String(sale.fiscalInvoice.issuerCuit), CbteFch: invoiceRequest.CbteFch,
+    }]);
+    assert.deepEqual(creditRequest.Iva, invoiceRequest.Iva);
+    assert.equal(creditRequest.ImpTotal, invoiceRequest.ImpTotal);
+    assert.equal(creditRequest.CondicionIVAReceptorId, invoiceRequest.CondicionIVAReceptorId);
+    const pending = await salesService.getSaleDetail(businessId, sale.id);
+    assert.equal(pending.creditNotePending, true);
+    assert.equal(pending.creditNoteReason, 'Devolución');
+    assert.equal(pending.creditNote, null);
+
+    wrongAssociatedInvoice = true;
+    try {
+      await assert.rejects(salesService.issueCreditNote(businessId, sale.id, 'Otro motivo'), /difiere/);
+    } finally {
+      wrongAssociatedInvoice = false;
+    }
+    const recovered = await salesService.issueCreditNote(businessId, sale.id, 'Otro motivo');
+    assert.equal(recovered.creditNote?.cae, cae);
+    assert.equal(recovered.creditNote?.reason, 'Devolución');
+    assert.equal(recovered.creditNotePending, false);
+    const reopened = await salesService.getSaleDetail(businessId, sale.id);
+    assert.deepEqual(reopened.creditNote, recovered.creditNote);
+    const repeated = await salesService.issueCreditNote(businessId, sale.id.toUpperCase(), 'Otro motivo');
+    assert.deepEqual(repeated.creditNote, recovered.creditNote);
+    assert.deepEqual(repeated.fiscalInvoice, sale.fiscalInvoice);
+    assert.equal(emission.mock.callCount(), emissionCount + 1);
+  });
+
+  await t.test('nota de crédito C toma los datos de ARCA si falta el intento original', async () => {
+    process.env.ARCA_ISSUER_VAT = 'monotributo';
+    try {
+      const sale = input();
+      const { fiscalInvoice } = await afipBillingService.createFiscalInvoice(sale);
+      assert.equal(fiscalInvoice.voucherType, 11);
+      await ArcaAttempt.deleteOne({ operationKey: `sale:${sale.saleId}` });
+      const note = await afipBillingService.createCreditNote(business, sale.saleId, fiscalInvoice, 'Devolución');
+      assert.equal(note.voucherType, 13);
+      assert.equal(note.issuerVatLabel, 'RESPONSABLE MONOTRIBUTO');
+      assert.equal(note.netAmount, 121);
+      assert.equal(note.vatAmount, 0);
+      assert.equal(submitted?.Iva, undefined);
+      assert.equal(submitted?.CbtesAsoc?.[0]?.Tipo, 11);
+    } finally {
+      process.env.ARCA_ISSUER_VAT = 'ri';
+    }
+  });
+
+  await t.test('Factura B histórica 0007-00032723 queda habilitada con su CAE y conserva el receptor devuelto por ARCA', async () => {
+    const businessId = String(business._id);
+    const sales = Sale.db.db!.collection('sales');
+    const imported = {
+      businessId: business._id, source: 'dsi', IdMovimiento: 411302, IdEntidad: 0,
+      Tipo: 'F', CodigoAFIP: '006', Numero: '000700032723', Fecha: '2026-12-04',
+      Signo: 1, ImpTotal: 5511, CAE: cae,
+    };
+    await sales.insertMany([
+      imported,
+      { ...imported, IdMovimiento: 139050, CodigoAFIP: '000', CAE: null },
+      { ...imported, IdMovimiento: 411303, imputaciones: [{ Tipo: 'C', IdImputacion: 411304, Importe: 100 }] },
+      { ...imported, IdMovimiento: 411304, Tipo: 'C', CodigoAFIP: '008', Signo: -1 },
+    ]);
+    const original: ArcaVoucher = {
+      CantReg: 1, PtoVta: 7, CbteTipo: 6, CbteDesde: 32723, CbteHasta: 32723, CbteFch: '20261204',
+      Concepto: 1, DocTipo: 96, DocNro: 12345678, CondicionIVAReceptorId: 5, MonId: 'PES', MonCotiz: 1,
+      ImpTotal: 5511, ImpNeto: 4554.55, ImpIVA: 956.45, ImpOpEx: 0, ImpTotConc: 0, ImpTrib: 0,
+      Iva: [{ Id: 5, BaseImp: 4554.55, Importe: 956.45 }],
+    };
+    submitted = found = original;
+    const detail = await salesHistoryService.getLegacy(businessId, imported.IdMovimiento);
+    assert.equal(detail.canIssueCreditNote, true);
+    assert.equal(detail.fiscalReference?.pointOfSale, 7);
+    assert.equal(detail.fiscalReference?.voucherNumber, 32723);
+    assert.equal((await salesHistoryService.getLegacy(businessId, 139050)).canIssueCreditNote, false);
+    assert.equal((await salesHistoryService.getLegacy(businessId, 411303)).linkedCredit, true);
+    await assert.rejects(salesHistoryService.issueLegacyCreditNote(businessId, 411303, 'Devolución'), /ya tiene una nota/);
+    await assert.rejects(salesHistoryService.issueLegacyCreditNote(String(new Types.ObjectId()), imported.IdMovimiento, 'Devolución'), /no encontrado/);
+    const before = emission.mock.callCount();
+    const credited = await salesHistoryService.issueLegacyCreditNote(businessId, imported.IdMovimiento, 'Devolución');
+    assert.equal(credited.creditNote?.voucherType, 8);
+    assert.equal(credited.creditNote?.documentType, 96);
+    assert.equal(credited.creditNote?.documentNumber, 12345678);
+    assert.equal(credited.creditNote?.total, 5511);
+    assert.deepEqual(submitted.CbtesAsoc?.[0], { Tipo: 6, PtoVta: 7, Nro: 32723, Cuit: '20111111112', CbteFch: '20261204' });
+    assert.deepEqual((await salesHistoryService.getLegacy(businessId, imported.IdMovimiento)).creditNote, credited.creditNote);
+    assert.deepEqual((await salesHistoryService.issueLegacyCreditNote(businessId, imported.IdMovimiento, 'Otro motivo')).creditNote, credited.creditNote);
+    assert.equal(emission.mock.callCount(), before + 1);
   });
 
   await t.test('permite corregir el receptor de la misma venta después de un rechazo del padrón', async () => {

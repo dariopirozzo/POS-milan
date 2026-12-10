@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-OUT = ROOT / ".local/dsi"
+OUT = Path(os.environ.get("DSI_EXPORT_DIR", ROOT / ".local/dsi"))
 OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
 os.umask(0o077)
 
@@ -72,7 +72,28 @@ sources = {
     "recibos": ("Movimientos m WHERE m.TipoMov='V' AND m.Tipo='P'", "m.IdMovimiento"),
 }
 
-selected = sys.argv[1:] or list(queries)
+default_queries = list(queries)
+queries.update({
+    "rubros": "SELECT r.Id,r.Codigo,r.Descripcion,r.FechaBaja",
+    "articulos_fiscales": "SELECT a.Id,a.IdProveedor,a.IdIva, i.Descripcion iva",
+    "ajustes_stock": """SELECT m.IdMovimiento,m.Tipo,m.Fecha,m.FechaAlta,m.FechaBaja,
+ d.Renglon,d.CodArticulo,d.Cantidad,d.LlevaStock,d.IdStock,
+ s.IdDeposito,s.IdArticulo""",
+    "otros_comprobantes": queries["compras"],
+    "transferencias_stock": """SELECT t.*,
+ JSON_QUERY((SELECT d.* FROM TransferenciasStockDetalle d WHERE d.IdTransferencia=t.Id ORDER BY d.Id FOR JSON PATH)) detalle""",
+})
+sources.update({
+    "rubros": ("TablasDetalle r WHERE r.Tabla='RUBROS'", "r.Id"),
+    "articulos_fiscales": ("Articulos a LEFT JOIN TablasDetalle i ON i.Id=a.IdIva", "a.Id"),
+    "ajustes_stock": ("MovimientosDetalle d JOIN Movimientos m ON m.IdMovimiento=d.IdMovimiento "
+                      "LEFT JOIN ArticulosStock s ON s.Id=d.IdStock "
+                      "WHERE m.TipoMov='V' AND m.Tipo IN ('I','E')", "m.IdMovimiento,d.Renglon"),
+    "otros_comprobantes": ("Movimientos m LEFT JOIN Comprobantes c ON c.Id=m.IdComprobante "
+                           "WHERE m.TipoMov='V' AND m.Tipo NOT IN ('F','C','P','I','E')", "m.IdMovimiento"),
+    "transferencias_stock": ("TransferenciasStock t", "t.Id"),
+})
+selected = sys.argv[1:] or default_queries
 if any(name not in queries for name in selected):
     sys.exit("Nombre de exportación desconocido.")
 with tempfile.TemporaryDirectory(dir=OUT) as temp:
