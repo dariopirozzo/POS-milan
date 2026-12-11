@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 
 type UseUsbBarcodeScannerOptions = {
+  resetKey?: number;
   enabled?: boolean;
   minLength?: number;
   maxInterCharDelayMs?: number;
@@ -102,6 +103,7 @@ export function listenForUsbBarcodeScanner({
 }
 
 export function useUsbBarcodeScanner({
+  resetKey,
   enabled = true,
   minLength = 4,
   maxInterCharDelayMs = 80,
@@ -119,5 +121,5 @@ export function useUsbBarcodeScanner({
       maxInterCharDelayMs,
       onScan: (code) => onScanRef.current(code),
     });
-  }, [enabled, maxInterCharDelayMs, minLength]);
+  }, [enabled, maxInterCharDelayMs, minLength, resetKey]);
 }

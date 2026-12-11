@@ -33,7 +33,7 @@ const productSchema = new Schema<IProduct>(
     cost: { type: Number, required: true, min: 0 },
     price: { type: Number, required: true, min: 0 },
     profitPercentage: { type: Number, required: true, min: -100, validate: Number.isInteger },
-    stock: { type: Number, required: true, min: 0, default: 0 },
+    stock: { type: Number, required: true, default: 0 },
     vatTreatment: { type: Schema.Types.Mixed, default: 21 },
     minimumStock: { type: Number, required: true, min: 0, default: 0 },
   },

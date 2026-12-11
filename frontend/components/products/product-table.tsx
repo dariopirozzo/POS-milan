@@ -91,7 +91,7 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
                     <TableCell>{formatCurrency(product.cost)}</TableCell>
                     <TableCell>
                       {product.stock <= 0 ? (
-                        <Badge variant="warning" tooltip={`Sin stock. Mínimo configurado: ${product.minimumStock ?? 0}.`}>Sin stock · mínimo {product.minimumStock ?? 0}</Badge>
+                        <Badge variant="warning" tooltip={`Sin stock. Mínimo configurado: ${product.minimumStock ?? 0}.`}>{product.stock < 0 ? product.stock : "Sin stock"} · mínimo {product.minimumStock ?? 0}</Badge>
                       ) : lowStock ? (
                         <Badge variant="warning" tooltip={`Quedan ${product.stock} unidades, por debajo del mínimo configurado de ${product.minimumStock ?? 0}.`}>{product.stock} · mínimo {product.minimumStock ?? 0}</Badge>
                       ) : (

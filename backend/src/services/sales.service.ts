@@ -63,7 +63,7 @@ interface CreateSaleInput {
   }>;
 }
 
-const MAX_SALE_UNITS = 100;
+import { MAX_SALE_UNITS } from '../utils/sale-limits';
 const TRANSACTION_RETRY_LIMIT = 3;
 
 type SaleItemPayload = {
@@ -71,6 +71,7 @@ type SaleItemPayload = {
   productName: string;
   quantity: number;
   stockDeducted?: number;
+  stockAfterSale?: number;
   price: number;
   barcode?: string | null;
   vatTreatment?: VatTreatment | null;
@@ -453,7 +454,7 @@ export class SalesService {
               _id: item.productId,
               businessId,
             },
-            [{ $set: { stock: { $max: [0, { $subtract: [{ $ifNull: ['$stock', 0] }, item.quantity] }] } } }],
+            [{ $set: { stock: { $subtract: [{ $ifNull: ['$stock', 0] }, item.quantity] } } }],
             {
               new: false,
             },
@@ -476,7 +477,8 @@ export class SalesService {
         productId: String(product._id),
         productName: product.name,
         quantity: item.quantity,
-        stockDeducted: shouldDeferOperationalImpact ? 0 : Math.min(Math.max(0, product.stock), item.quantity),
+        stockDeducted: shouldDeferOperationalImpact ? 0 : item.quantity,
+        stockAfterSale: shouldDeferOperationalImpact ? undefined : (product.stock ?? 0) - item.quantity,
         price: resolvedPrice,
         barcode: product.barcode ?? null,
         vatTreatment: product.vatTreatment ?? null,
@@ -591,6 +593,7 @@ export class SalesService {
         productName: item.productName,
         quantity: item.quantity,
         stockDeducted: item.stockDeducted,
+        stockAfterSale: item.stockAfterSale,
         price: item.price,
         vatTreatment: item.vatTreatment,
       })),
@@ -721,7 +724,7 @@ export class SalesService {
           _id: item.productId,
           businessId,
         },
-        [{ $set: { stock: { $max: [0, { $subtract: [{ $ifNull: ['$stock', 0] }, item.quantity] }] } } }],
+        [{ $set: { stock: { $subtract: [{ $ifNull: ['$stock', 0] }, item.quantity] } } }],
         {
           new: false,
           ...(session ? { session } : {}),
@@ -731,7 +734,8 @@ export class SalesService {
       if (!product) {
         throw new AppError('Factura emitida, pero no se pudo confirmar la venta porque un producto ya no existe.', 409);
       }
-      item.stockDeducted = Math.min(Math.max(0, product.stock), item.quantity);
+      item.stockDeducted = item.quantity;
+      item.stockAfterSale = (product.stock ?? 0) - item.quantity;
       await item.save(session ? { session } : undefined);
       if (item.stockDeducted > 0) stockMovements.push({ productId: item.productId, businessId, type: 'OUT', quantity: item.stockDeducted, reason: 'SALE' });
     }
@@ -826,6 +830,15 @@ export class SalesService {
 
         if (session.inTransaction()) {
           await session.abortTransaction();
+        }
+
+        const duplicate = error as { code?: number; keyPattern?: { clientReference?: number } };
+        if (clientReference && duplicate?.code === 11000 && duplicate.keyPattern?.clientReference) {
+          const existing = await salesRepository.getSaleByClientReference(businessId, clientReference);
+          if (existing) {
+            const detail = await this.getSaleDetail(businessId, String(existing._id));
+            return { sale: detail, items: detail.items };
+          }
         }
 
         if (shouldRetryWithoutTransaction(error)) {
@@ -1164,6 +1177,7 @@ export class SalesService {
         productId: String(item.productId),
         name: item.productName || product?.name || 'Producto eliminado',
         barcode: product?.barcode || '',
+        stockAfterSale: item.stockAfterSale,
         quantity: item.quantity,
         price: item.price,
         total: roundAmount(item.quantity * item.price),

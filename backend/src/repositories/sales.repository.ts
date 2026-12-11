@@ -73,6 +73,7 @@ export class SalesRepository {
       productName?: string;
       quantity: number;
       stockDeducted?: number;
+      stockAfterSale?: number;
       price: number;
       vatTreatment?: VatTreatment | null;
     }>,

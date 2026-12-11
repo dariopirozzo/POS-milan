@@ -211,6 +211,7 @@ export type SaleSummary = {
 };
 
 export type SaleDetailItem = {
+  stockAfterSale?: number;
   id: string;
   productId: string;
   name: string;

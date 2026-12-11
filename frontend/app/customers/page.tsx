@@ -1,5 +1,6 @@
 "use client";
 
+import { MAX_SALE_UNITS } from "@/lib/sale-limits";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -1563,6 +1564,10 @@ export default function CustomersPage() {
               </div>
               {saleStep === "products" ? (
                 <Button disabled={!cart.length} onClick={event => {
+                  if (cartUnits > MAX_SALE_UNITS) {
+                    toast.error(`Máximo de ${MAX_SALE_UNITS} unidades por venta.`);
+                    return;
+                  }
                   event.currentTarget.closest("[tabindex='0']")?.scrollTo({ top: 0 });
                   setSaleStep("payment");
                 }}>Continuar al cobro</Button>

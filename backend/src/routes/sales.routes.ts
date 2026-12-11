@@ -19,7 +19,7 @@ import { INVOICE_LETTERS } from '../utils/fiscal-recipient';
 
 const router = Router();
 const objectIdSchema = z.string().regex(/^[a-fA-F0-9]{24}$/);
-const MAX_SALE_UNITS = 100;
+import { MAX_SALE_UNITS } from '../utils/sale-limits';
 
 const paymentMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_card', 'mixed', 'card', 'mercadopago']);
 const receiptMethodSchema = z.enum(['cash', 'transfer', 'credit_card', 'debit_card']);

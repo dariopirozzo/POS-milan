@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { PosContext, PosFormPanel, useDraftField } from "@/store/pos-workspace";
+import { useContext, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -35,17 +36,18 @@ type InvoiceCheckoutDialogProps = {
 export function InvoiceCheckoutDialog({
   customer, total, initialLetter, initialError, savedCustomer = Boolean(customer), onClose, onConfirm,
 }: InvoiceCheckoutDialogProps) {
+  const Frame = useContext(PosContext) ? PosFormPanel : Modal;
   const storedCondition = customer?.conditionIvaReceptorId ?? 5;
   const customerRequiresA = INVOICE_A_CONDITIONS.some(option => option.value === storedCondition);
   const canOmitDocument = total < CONSUMER_IDENTIFICATION_MINIMUM && storedCondition === 5;
-  const [letter, setLetter] = useState<InvoiceLetter | null>(initialLetter ?? null);
-  const [name, setName] = useState(customer?.name ?? "");
-  const [address, setAddress] = useState(customer?.address ?? "");
-  const [documentType, setDocumentType] = useState(initialLetter === "A" ? 80
+  const [letter, setLetter] = useDraftField<InvoiceLetter | null>("invoice.letter", initialLetter ?? null);
+  const [name, setName] = useDraftField("invoice.name", customer?.name ?? "");
+  const [address, setAddress] = useDraftField("invoice.address", customer?.address ?? "");
+  const [documentType, setDocumentType] = useDraftField("invoice.documentType", initialLetter === "A" ? 80
     : initialLetter === "B" && canOmitDocument ? 99 : customer?.documentType ?? 96);
-  const [documentNumber, setDocumentNumber] = useState(initialLetter === "A" && customer?.documentType !== 80 ? "" : customer?.documentNumber ?? "");
-  const [condition, setCondition] = useState(initialLetter === "A" && !customerRequiresA ? 1 : storedCondition);
-  const [error, setError] = useState<string | null>(initialError ?? null);
+  const [documentNumber, setDocumentNumber] = useDraftField("invoice.documentNumber", initialLetter === "A" && customer?.documentType !== 80 ? "" : customer?.documentNumber ?? "");
+  const [condition, setCondition] = useDraftField("invoice.condition", initialLetter === "A" && !customerRequiresA ? 1 : storedCondition);
+  const [error, setError] = useDraftField<string | null>("invoice.error", initialError ?? null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submissionInProgress = useRef(false);
 
@@ -118,7 +120,7 @@ export function InvoiceCheckoutDialog({
 
   if (!letter) {
     return (
-      <Modal key="invoice-letter" label="Elegir tipo de factura" onClose={close}>
+      <Frame key="invoice-letter" label="Elegir tipo de factura" onClose={close}>
         <ModalPanel className="max-w-md space-y-4 p-5 sm:p-6">
           <h2 className="text-xl font-semibold">¿Factura A o B?</h2>
           <div className="grid grid-cols-2 gap-3">
@@ -131,12 +133,12 @@ export function InvoiceCheckoutDialog({
           {error && <p className="text-sm text-[var(--danger)]" role="alert">{error}</p>}
           <Button variant="ghost" disabled={isSubmitting} onClick={close}>Cancelar</Button>
         </ModalPanel>
-      </Modal>
+      </Frame>
     );
   }
 
   return (
-    <Modal key="invoice-recipient" label={`Datos fiscales para Factura ${letter}`} onClose={close}>
+    <Frame key="invoice-recipient" label={`Datos fiscales para Factura ${letter}`} onClose={close}>
       <ModalPanel className="flex max-w-lg flex-col overflow-hidden p-0">
         <div className="shrink-0 px-5 pt-5 sm:px-6">
           <h2 className="text-xl font-semibold">Datos fiscales para Factura {letter}</h2>
@@ -196,7 +198,7 @@ export function InvoiceCheckoutDialog({
           </div>
         </form>
       </ModalPanel>
-    </Modal>
+    </Frame>
   );
 }
 

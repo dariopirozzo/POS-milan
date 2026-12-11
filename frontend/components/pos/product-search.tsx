@@ -1,4 +1,5 @@
 "use client";
+import { MAX_SALE_UNITS } from "@/lib/sale-limits";
 import { SupplierSelect } from "@/components/products/supplier-select";
 import { InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
 
@@ -24,7 +25,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Modal, ModalPanel } from "@/components/ui/modal";
+import { ModalPanel } from "@/components/ui/modal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -42,9 +43,13 @@ import {
 import { getProductsPage, resolveScannedProduct } from "@/lib/api/products";
 import { useCreateProduct } from "@/lib/hooks/use-products";
 import { cn, formatCurrency, normalizeSearchText } from "@/lib/utils";
-import { useStore } from "@/store/useStore";
+import { PosFormPanel, useDraftField } from "@/store/pos-workspace";
 
 type ProductSearchProps = {
+  active: boolean;
+  scan?: string;
+  finishScan: () => void;
+
   products: Product[];
   cart: CartItem[];
   total: number;
@@ -139,6 +144,7 @@ function splitMixedAmounts(total: number, methods: SinglePaymentMethod[]) {
 }
 
 export function ProductSearch({
+  active, scan, finishScan,
   products,
   cart,
   total,
@@ -153,23 +159,23 @@ export function ProductSearch({
   onCheckout,
 }: ProductSearchProps) {
   const { data: categories = [], isError: categoriesError, isPending: categoriesLoading } = useProductCategories();
-  const [search, setSearch] = useState("");
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [createModalMode, setCreateModalMode] = useState<CreateModalMode>("custom");
-  const [createForm, setCreateForm] = useState<CreateProductInput>(() => buildProductTemplate(""));
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
-  const [transferInvoiceType, setTransferInvoiceType] = useState<"consumer_final" | "fiscal_ticket">("fiscal_ticket");
-  const [showInvoiceDialog, setShowInvoiceDialog] = useState(false);
-  const [discountPercent, setDiscountPercent] = useState("0");
-  const [selectedMixedMethods, setSelectedMixedMethods] = useState<SinglePaymentMethod[]>([
+  const [search, setSearch] = useDraftField("search", "");
+  const [showCreateModal, setShowCreateModal] = useDraftField("showCreateModal", false);
+  const [createModalMode, setCreateModalMode] = useDraftField<CreateModalMode>("createModalMode", "custom");
+  const [createForm, setCreateForm] = useDraftField<CreateProductInput>("createForm", () => buildProductTemplate(""));
+  const [paymentMethod, setPaymentMethod] = useDraftField<PaymentMethod>("paymentMethod", "cash");
+  const [transferInvoiceType, setTransferInvoiceType] = useDraftField<"consumer_final" | "fiscal_ticket">("transferInvoiceType", "fiscal_ticket");
+  const [showInvoiceDialog, setShowInvoiceDialog] = useDraftField("showInvoiceDialog", false);
+  const [discountPercent, setDiscountPercent] = useDraftField("discountPercent", "0");
+  const [selectedMixedMethods, setSelectedMixedMethods] = useDraftField<SinglePaymentMethod[]>("selectedMixedMethods", [
     "cash",
     "debit_card",
   ]);
-  const [mixedAmounts, setMixedAmounts] = useState<Record<SinglePaymentMethod, string>>(() =>
+  const [mixedAmounts, setMixedAmounts] = useDraftField<Record<SinglePaymentMethod, string>>("mixedAmounts", () =>
     splitMixedAmounts(total, ["cash", "debit_card"]),
   );
-  const [editingPriceProductId, setEditingPriceProductId] = useState<string | null>(null);
-  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+  const [editingPriceProductId, setEditingPriceProductId] = useDraftField<string | null>("editingPriceProductId", null);
+  const [quantityDrafts, setQuantityDrafts] = useDraftField<Record<string, string>>("quantityDrafts", {});
   const [isResolvingBarcode, setIsResolvingBarcode] = useState(false);
   const [remoteSearch, setRemoteSearch] = useState<{ query: string; products: Product[]; offline: boolean } | null>(null);
   const [searchFailure, setSearchFailure] = useState("");
@@ -188,19 +194,18 @@ export function ProductSearch({
   }, [search]);
 
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
-  const lastHandledRef = useRef<{ value: string; at: number } | null>(null);
-
+  const processingScan = useRef(false);
+  const [pendingAdds, setPendingAdds] = useState(0);
   const createProduct = useCreateProduct();
-  const pendingBarcodeScan = useStore((state) => state.pendingBarcodeScan);
-  const clearPendingBarcodeScan = useStore((state) => state.clearPendingBarcodeScan);
 
   useEffect(() => {
+    if (!active) return;
     const frame = window.requestAnimationFrame(() => {
       barcodeInputRef.current?.focus();
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, []);
+  }, [active]);
 
   const focusScannerInput = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -212,16 +217,17 @@ export function ProductSearch({
     setCreateModalMode("scanned");
     setCreateForm(buildProductTemplate(barcodeValue));
     setShowCreateModal(true);
-  }, []);
+  }, [setCreateForm, setCreateModalMode, setShowCreateModal]);
 
   const openCustomItemModal = useCallback(() => {
     setCreateModalMode("custom");
     setCreateForm(buildProductTemplate(""));
     setShowCreateModal(true);
-  }, []);
+  }, [setCreateForm, setCreateModalMode, setShowCreateModal]);
 
   const handleAddProduct = useCallback(
     async (product: Product) => {
+      setPendingAdds(count => count + 1);
       try {
         const added = await onAddProduct(product);
         setSearch("");
@@ -233,9 +239,11 @@ export function ProductSearch({
         toast.error(message);
         focusScannerInput();
         return false;
+      } finally {
+        setPendingAdds(count => count - 1);
       }
     },
-    [focusScannerInput, onAddProduct],
+    [focusScannerInput, onAddProduct, setSearch],
   );
 
   const processConfirmedBarcode = useCallback(
@@ -246,14 +254,6 @@ export function ProductSearch({
         return;
       }
 
-      const now = Date.now();
-      const last = lastHandledRef.current;
-
-      if (last && last.value === normalized && now - last.at < 1200) {
-        return;
-      }
-
-      lastHandledRef.current = { value: normalized, at: now };
       focusScannerInput();
 
       setIsResolvingBarcode(true);
@@ -294,17 +294,17 @@ export function ProductSearch({
   );
 
   useEffect(() => {
-    if (!pendingBarcodeScan || isResolvingBarcode || showInvoiceDialog) {
-      return;
-    }
-
+    if (!scan || processingScan.current || isSubmitting || showInvoiceDialog || showCreateModal) return;
     const frame = window.requestAnimationFrame(() => {
-      void processConfirmedBarcode(pendingBarcodeScan.code, "usb");
-      clearPendingBarcodeScan(pendingBarcodeScan.id);
+      processingScan.current = true;
+      void processConfirmedBarcode(scan, "usb").finally(() => {
+        processingScan.current = false;
+        finishScan();
+      });
     });
-
     return () => window.cancelAnimationFrame(frame);
-  }, [clearPendingBarcodeScan, isResolvingBarcode, pendingBarcodeScan, processConfirmedBarcode, showInvoiceDialog]);
+  }, [finishScan, scan, processConfirmedBarcode, isSubmitting, showCreateModal, showInvoiceDialog]);
+
 
   const visibleProducts = useMemo(() => {
     const query = normalizeSearchText(search);
@@ -355,25 +355,19 @@ export function ProductSearch({
   );
 
   const canCheckout =
+    pendingAdds === 0 &&
     cart.length > 0 &&
-    cartUnits <= 100 &&
+    cartUnits <= MAX_SALE_UNITS &&
     (paymentMethod !== "mixed" ||
       (mixedBreakdown.length >= 2 && Math.abs(mixedTotal - totalToPay) < 0.01));
 
   const handleMixedMethodToggle = (method: SinglePaymentMethod) => {
-    setSelectedMixedMethods((current) => {
-      const next = current.includes(method)
-        ? current.length <= 2
-          ? current
-          : current.filter((value) => value !== method)
-        : [...current, method];
-
-      if (next !== current) {
-        setMixedAmounts(splitMixedAmounts(totalToPay, next));
-      }
-
-      return next;
-    });
+    if (selectedMixedMethods.includes(method) && selectedMixedMethods.length <= 2) return;
+    const next = selectedMixedMethods.includes(method)
+      ? selectedMixedMethods.filter(value => value !== method)
+      : [...selectedMixedMethods, method];
+    setSelectedMixedMethods(next);
+    setMixedAmounts(splitMixedAmounts(totalToPay, next));
   };
 
   const handlePaymentMethodSelect = (method: PaymentMethod) => {
@@ -415,7 +409,7 @@ export function ProductSearch({
         toast.error("No se pudo crear el producto");
       }
     },
-    [createForm, createProduct, handleAddProduct],
+    [createForm, createProduct, handleAddProduct, setShowCreateModal],
   );
 
   const submitCheckout = async (invoice?: SaleInvoiceSelection) => {
@@ -428,7 +422,7 @@ export function ProductSearch({
       return false;
     }
 
-    const completed = await onCheckout({
+    return onCheckout({
       ...invoice,
       paymentMethod,
       invoiceType: paymentMethod === "transfer" ? transferInvoiceType : undefined,
@@ -436,16 +430,6 @@ export function ProductSearch({
       discountPercentage: effectiveDiscountPercent,
       printRequested: true,
     });
-    if (!completed) return false;
-
-    setPaymentMethod("cash");
-    setTransferInvoiceType("fiscal_ticket");
-    setDiscountPercent("0");
-    setSelectedMixedMethods(["cash", "debit_card"]);
-    setMixedAmounts(splitMixedAmounts(0, ["cash", "debit_card"]));
-    setSearch("");
-    focusScannerInput();
-    return true;
   };
 
   const closeCreateModal = () => {
@@ -453,9 +437,11 @@ export function ProductSearch({
     focusScannerInput();
   };
 
+  if (!active) return null;
+
   return (
     <>
-      <div className="min-w-0">
+      <fieldset disabled={isSubmitting} hidden={showInvoiceDialog || showCreateModal} className="min-w-0">
         <div className="mb-4 flex justify-end">
           
         </div>
@@ -607,7 +593,7 @@ export function ProductSearch({
                 ) : null}
               </div>
 
-              <div className="mt-4 hidden grid-cols-[minmax(0,1fr)_112px_minmax(72px,0.45fr)_minmax(72px,0.45fr)_40px] gap-2 rounded-lg bg-[var(--background)] px-3 py-2 text-xs font-bold uppercase tracking-wide text-[var(--secondary)] md:grid">
+              <div className="mt-4 hidden grid-cols-[minmax(0,1fr)_10rem_minmax(72px,0.45fr)_minmax(72px,0.45fr)_40px] gap-2 rounded-lg bg-[var(--background)] px-3 py-2 text-xs font-bold uppercase tracking-wide text-[var(--secondary)] md:grid">
                 <span>Producto</span>
                 <span className="text-center">Cant.</span>
                 <span className="text-right">Precio</span>
@@ -622,15 +608,20 @@ export function ProductSearch({
                     className="cursor-pointer rounded-2xl border border-[var(--border)] bg-white px-3 py-4 transition hover:border-[var(--primary)] hover:bg-[var(--background)]"
                     onClick={() => setEditingPriceProductId(item.product.id)}
                   >
-                    <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_112px_minmax(72px,0.45fr)_minmax(72px,0.45fr)_40px] md:items-center">
+                    <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_10rem_minmax(72px,0.45fr)_minmax(72px,0.45fr)_40px] md:items-center">
                       <button
                         type="button"
                         className="min-w-0 cursor-pointer text-left"
                         onClick={() => setEditingPriceProductId(item.product.id)}
                       >
-                        <p className="truncate text-sm font-semibold text-[var(--foreground)]">
+                        <p title={item.product.name} className="line-clamp-2 whitespace-normal [overflow-wrap:anywhere] text-sm font-semibold text-[var(--foreground)]">
                           {item.product.name}
                         </p>
+                        {item.quantity > item.product.stock && (
+                          <span className="text-xs font-semibold text-amber-800">
+                            Stock registrado: {item.product.stock}
+                          </span>
+                        )}
                         <p className="mt-1 text-xs text-[var(--muted)]">
                           {item.product.barcode ? `Código ${item.product.barcode}` : "Ítem manual"}
                         </p>
@@ -931,7 +922,7 @@ export function ProductSearch({
                 <Button
                   variant="success"
                   className="h-14 w-full text-base font-bold disabled:bg-[var(--eucalyptus-soft)] disabled:text-[var(--success)] disabled:opacity-100"
-                  disabled={!canCheckout || isSubmitting}
+                  disabled={!canCheckout || isSubmitting || !!scan || isResolvingBarcode}
                   onClick={() => {
                     if (paymentMethod === "cash" || (paymentMethod === "transfer" && transferInvoiceType === "consumer_final")) void submitCheckout();
                     else setShowInvoiceDialog(true);
@@ -943,7 +934,7 @@ export function ProductSearch({
               </div>
             </aside>
           </div>
-      </div>
+      </fieldset>
 
       {showInvoiceDialog && (
         <InvoiceCheckoutDialog
@@ -954,7 +945,7 @@ export function ProductSearch({
       )}
 
       {showCreateModal ? (
-        <Modal label="Agregar producto" onClose={closeCreateModal}>
+        <PosFormPanel label="Agregar producto" onClose={closeCreateModal}>
           <ModalPanel className="max-w-2xl p-3 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -1121,7 +1112,7 @@ export function ProductSearch({
               </div>
             </form>
           </ModalPanel>
-        </Modal>
+        </PosFormPanel>
       ) : null}
     </>
   );

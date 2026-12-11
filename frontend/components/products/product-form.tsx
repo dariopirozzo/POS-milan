@@ -107,15 +107,12 @@ export function ProductForm({
     }
 
     if (isEditMode) {
-      if (!currentStockDraft.trim() || !Number.isInteger(currentStock) || currentStock < 0 ||
+      if (!currentStockDraft.trim() || !Number.isInteger(currentStock) ||
           !stockAdjustment.trim() || !Number.isInteger(adjustment)) {
-        setStockError("Ingresá un stock actual no negativo y un ajuste en unidades enteras.");
+        setStockError("Ingresá un stock actual entero y un ajuste en unidades enteras.");
         return;
       }
-      if (finalStock < 0) {
-        setStockError("El ajuste no puede dejar el stock final por debajo de 0.");
-        return;
-      }
+
     }
 
     setStockError("");
@@ -280,7 +277,7 @@ export function ProductForm({
               <>
                 <div className="space-y-2">
                   <Label htmlFor="current-stock">Stock actual</Label>
-                  <Input id="current-stock" type="number" min="0" step="1" required value={currentStockDraft} onChange={(event) => { setCurrentStockDraft(event.target.value); setStockError(""); }} />
+                  <Input id="current-stock" type="number" step="1" required value={currentStockDraft} onChange={(event) => { setCurrentStockDraft(event.target.value); setStockError(""); }} />
                 </div>
 
                 <div className="space-y-2">

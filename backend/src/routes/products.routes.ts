@@ -93,7 +93,7 @@ const updateProductSchema = z.object({
       cost: z.number().min(0).optional(),
       price: z.number().min(0).optional(),
       profitPercentage: z.number().int().min(-100).optional(),
-      stock: z.number().int().min(0).optional(),
+      stock: z.number().int().optional(),
       minimumStock: z.number().int().min(0).optional(),
       vatTreatment,
     })

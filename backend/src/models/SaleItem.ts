@@ -8,6 +8,7 @@ export interface ISaleItem extends Document {
   productName?: string;
   quantity: number;
   stockDeducted?: number;
+  stockAfterSale?: number;
   price: number;
   lineNumber?: number;
   unitNet?: number;
@@ -27,6 +28,7 @@ const saleItemSchema = new Schema<ISaleItem>(
     productName: { type: String, trim: true },
     quantity: { type: Number, required: true, min: 1 },
     stockDeducted: { type: Number, min: 0 },
+    stockAfterSale: Number,
     price: { type: Number, required: true, min: 0 },
     vatTreatment: Schema.Types.Mixed,
     lineNumber: Number,

@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -42,7 +42,6 @@ import { getSuppliers, type Supplier } from "@/lib/api/suppliers";
 import { useProducts } from "@/lib/hooks/use-products";
 import { useUsbBarcodeScanner } from "@/lib/hooks/use-usb-barcode-scanner";
 import { formatCurrency, matchesSearchTokens, normalizeSearchText } from "@/lib/utils";
-import { useStore } from "@/store/useStore";
 
 type PurchaseList = { items: PurchaseRow[]; total: number; page: number };
 type PurchaseCartItem = {
@@ -79,7 +78,6 @@ function normalizeBarcode(value: string) {
 
 export default function PurchasesPage() {
   const queryClient = useQueryClient();
-  const setSuppressGlobalScanner = useStore((state) => state.setSuppressGlobalScanner);
 
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<PurchaseRow | null>(null);
@@ -115,10 +113,7 @@ export default function PurchasesPage() {
     enabled: creating,
   });
   const productsQuery = useProducts();
-  useEffect(() => {
-    setSuppressGlobalScanner(creating);
-    return () => setSuppressGlobalScanner(false);
-  }, [creating, setSuppressGlobalScanner]);
+
 
   const activeSuppliers = useMemo(
     () => (suppliers.data ?? []).filter((supplier) => !supplier.inactive),
