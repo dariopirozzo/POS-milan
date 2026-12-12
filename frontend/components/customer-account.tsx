@@ -26,7 +26,7 @@ import { Select } from "@/components/ui/select";
 import { apiRequest } from "@/lib/api/client";
 import { ThermalSalePrintButton } from "@/components/thermal-sale-print-button";
 import { getSaleDetail, getSaleForReprint } from "@/lib/api/sales";
-import type { Customer, SinglePaymentMethod } from "@/lib/api/types";
+import type { Customer, SaleDetail, SinglePaymentMethod } from "@/lib/api/types";
 import { toPrintableSale } from "@/lib/printing/historical-sale";
 import { downloadDeliveryNotePdf } from "@/lib/printing/delivery-note";
 import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
@@ -81,7 +81,9 @@ export function CustomerAccount({
   customer,
   onClose,
   onNewSale,
+  onIssued,
 }: {
+  onIssued: (sale: SaleDetail) => Promise<void>;
   admin: boolean;
   customer: Customer;
   onClose: () => void;
@@ -396,12 +398,12 @@ export function CustomerAccount({
                             {(!admin || sale.source === "milan") && <Button size="sm" variant="outline" onClick={() => void downloadRemittance(sale)}>
                               <FileText className="h-4 w-4" />Descargar remito PDF
                             </Button>}
-                            {!admin && <>
-                              <ThermalSalePrintButton loadSale={() => getDocumentSale(sale)} />
+                            {!admin && <ThermalSalePrintButton loadSale={() => getDocumentSale(sale)} />}
+                            {(!admin || (sale.source === "milan" && sale.invoiceType === "consumer_final")) && (
                               <Button size="sm" variant="outline" onClick={() => void downloadInvoice(sale)}>
                                 <ReceiptText className="h-4 w-4" />Descargar comprobante PDF
                               </Button>
-                            </>}
+                            )}
                             {admin && sale.source === "milan" && sale.billingStatus === "billed" && sale.invoiceType === "fiscal_ticket" && (
                               <>
                                 <Button size="sm" variant="outline" onClick={() => void downloadInvoice(sale)}>
@@ -456,7 +458,7 @@ export function CustomerAccount({
     </Modal>
       {invoiceSaleId && (
         <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
-          onIssued={async (sale) => { await downloadSaleReceiptPdf(admin ? sale : await getSaleForReprint(sale.id)); }} />
+          onIssued={onIssued} />
       )}
     </>
   );

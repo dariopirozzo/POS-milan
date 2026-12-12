@@ -55,6 +55,7 @@ import {
   type CustomerProfile,
   type PaymentMethod,
   type Product,
+  type SaleDetail,
   type SaleInvoiceSelection,
 } from "@/lib/api";
 import { INVOICE_A_CONDITIONS, isFiscalRecipientRejection, storedInvoiceLetter } from "@/lib/invoice-checkout";
@@ -67,7 +68,6 @@ import {
 import { useProducts } from "@/lib/hooks/use-products";
 import { isSaphirusProduct, matchesBarcode } from "@/lib/api/products";
 import { useCreateSale, useRetrySaleBilling, useSales } from "@/lib/hooks/use-sales";
-import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { buildDeliveryNotePdf } from "@/lib/printing/delivery-note";
 import { apiRequest } from "@/lib/api/client";
 import { formatCurrency } from "@/lib/utils";
@@ -537,12 +537,23 @@ export default function CustomersPage() {
     }
   };
 
+  const previewDeliveryNote = async (sale: SaleDetail) => {
+    try {
+      // Billing retries can return only the operational summary for employees.
+      const printable = Array.isArray(sale.items) ? sale : await getSaleForReprint(sale.id);
+      const { pdf, fileName } = buildDeliveryNotePdf(printable);
+      setDeliveryPreview({ url: URL.createObjectURL(pdf.output("blob")), fileName });
+    } catch {
+      toast.warning("Venta registrada. Podés descargar el remito desde la cuenta del cliente.");
+    }
+  };
+
   const handleRetryPendingInvoice = async (saleId: string) => {
     try {
       const sale = await retrySaleBilling.mutateAsync(saleId);
 
       if (sale.status === "completed" && sale.billingStatus === "billed") {
-        await downloadSaleReceiptPdf(admin ? sale : await getSaleForReprint(sale.id));
+        await previewDeliveryNote(sale);
         toast.success("Factura autorizada. Venta confirmada y stock descontado.");
       } else {
         toast.warning(sale.billingError ?? "La factura sigue pendiente de ARCA.");
@@ -637,21 +648,10 @@ export default function CustomersPage() {
             "La factura quedó pendiente. No se descontó stock ni se confirmó la venta.",
         );
       } else {
-        try {
-          await downloadSaleReceiptPdf(result.sale);
-        } catch {
-          toast.warning("Venta registrada. Podés descargar el comprobante desde Historial de ventas.");
-        }
-        try {
-          const { pdf, fileName } = buildDeliveryNotePdf(result.sale);
-          if (admin) setDeliveryPreview({ url: URL.createObjectURL(pdf.output("blob")), fileName });
-          else pdf.save(fileName);
-          toast.success(onAccount
-            ? `Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`
-            : "Venta registrada.");
-        } catch {
-          toast.warning("Venta registrada. Podés descargar el remito desde la cuenta del cliente.");
-        }
+        await previewDeliveryNote(result.sale);
+        toast.success(onAccount
+          ? `Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`
+          : "Venta registrada.");
       }
       return true;
     } catch (error) {
@@ -1194,6 +1194,7 @@ export default function CustomersPage() {
         <CustomerAccount
           admin={admin}
           customer={accountCustomer}
+          onIssued={previewDeliveryNote}
           onClose={() => setAccountCustomer(null)}
           onNewSale={() => {
             const selectedCustomer = accountCustomer;
@@ -1634,7 +1635,7 @@ export default function CustomersPage() {
       )}
       {invoiceSaleId && (
         <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
-          onIssued={async (sale) => { await downloadSaleReceiptPdf(admin ? sale : await getSaleForReprint(sale.id)); }} />
+          onIssued={previewDeliveryNote} />
       )}
       {deliveryPreview && (
         <Modal label="Vista previa del remito" onClose={() => setDeliveryPreview(null)}>
