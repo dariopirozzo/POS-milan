@@ -31,7 +31,7 @@ async function mapOperator(userId?: Types.ObjectId | string | null) {
   return {
     id: String(user._id),
     name: user.name,
-    email: user.email,
+    email: user.email ?? "",
   };
 }
 

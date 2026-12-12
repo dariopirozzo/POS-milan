@@ -1,3 +1,4 @@
+import { getStoredAuthSession } from "@/lib/auth/session";
 import type { CreateSaleInput, Product, SaleDetail } from "@/lib/api";
 
 const PRODUCTS_CACHE_KEY = "POS-Milan.products.cache.v1";
@@ -28,14 +29,21 @@ function safeParse<T>(value: string | null, fallback: T): T {
   }
 }
 
+function scopedKey(key: string) {
+  const user = getStoredAuthSession()?.user;
+  // Existing installations used the shared keys with the original admin.
+  if (user?.role === "admin") return key;
+  return user ? `${key}.${user.businessId}.${user.id}` : `${key}.signed-out`;
+}
+
 function readQueue(): QueuedSale[] {
   if (!hasWindow()) return [];
-  return safeParse<QueuedSale[]>(window.localStorage.getItem(SALES_QUEUE_KEY), []);
+  return safeParse<QueuedSale[]>(window.localStorage.getItem(scopedKey(SALES_QUEUE_KEY)), []);
 }
 
 function writeQueue(items: QueuedSale[]) {
   if (!hasWindow()) return;
-  window.localStorage.setItem(SALES_QUEUE_KEY, JSON.stringify(items));
+  window.localStorage.setItem(scopedKey(SALES_QUEUE_KEY), JSON.stringify(items));
 }
 
 function generateLocalId() {
@@ -61,7 +69,7 @@ export function cacheProductsLocally(products: Product[]) {
   if (!hasWindow()) return;
   try {
     window.localStorage.setItem(
-      PRODUCTS_CACHE_KEY,
+      scopedKey(PRODUCTS_CACHE_KEY),
       JSON.stringify({ updatedAt: new Date().toISOString(), items: products }),
     );
   } catch {
@@ -72,7 +80,7 @@ export function cacheProductsLocally(products: Product[]) {
 export function getCachedProducts(): Product[] {
   if (!hasWindow()) return [];
   const payload = safeParse<{ updatedAt?: string; items?: Product[] }>(
-    window.localStorage.getItem(PRODUCTS_CACHE_KEY),
+    window.localStorage.getItem(scopedKey(PRODUCTS_CACHE_KEY)),
     {},
   );
 

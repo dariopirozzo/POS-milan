@@ -1,5 +1,6 @@
 "use client";
 
+import { useRole } from "@/lib/auth/access";
 import { PurchaseDetailModal, type LocalPurchaseDetail, type PurchaseRow } from "@/components/purchases/purchase-detail-modal";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -77,6 +78,7 @@ function normalizeBarcode(value: string) {
 }
 
 export default function PurchasesPage() {
+  const admin = useRole() === "admin";
   const queryClient = useQueryClient();
 
   const [page, setPage] = useState(1);
@@ -249,7 +251,7 @@ export default function PurchasesPage() {
           productId: product.id,
           quantity,
           cost,
-          profitPercentage,
+          profitPercentage: admin ? profitPercentage : undefined,
         })),
       },
     }),
@@ -271,7 +273,7 @@ export default function PurchasesPage() {
       const items = draft.items.map((item) => {
         const product = products.find((entry) => entry.id === item.productId);
         if (!product) throw new Error("Hay productos del borrador que ya no están en el catálogo.");
-        return { product, quantity: item.quantity, cost: String(item.cost), profitPercentage: String(item.profitPercentage) };
+        return { product, quantity: item.quantity, cost: String(item.cost), profitPercentage: String(item.profitPercentage ?? product.profitPercentage) };
       });
       return { draft, items, supplier: supplierList.find((entry) => entry.id === draft.supplierId && !entry.inactive) ?? null };
     },
@@ -357,7 +359,7 @@ export default function PurchasesPage() {
             productId: item.product.id,
             quantity: item.quantity,
             cost: Number(item.cost),
-            profitPercentage: Number(item.profitPercentage) === item.product.profitPercentage
+            profitPercentage: !admin || Number(item.profitPercentage) === item.product.profitPercentage
               ? undefined
               : Number(item.profitPercentage),
           })),
@@ -421,7 +423,7 @@ export default function PurchasesPage() {
       toast.error("Revisá las cantidades y los costos ingresados.");
       return;
     }
-    if (cart.some((item) => {
+    if (admin && cart.some((item) => {
       const percentage = Number(item.profitPercentage);
       return item.profitPercentage.trim() === "" || !Number.isInteger(percentage) || percentage < -100;
     })) {
@@ -558,7 +560,7 @@ export default function PurchasesPage() {
                         <Button size="sm" variant="outline" disabled={openEdit.isPending || openDraft.isPending} onClick={() => setSelected(row)}>
                           <Eye className="h-4 w-4" /> Ver
                         </Button>
-                        {row.source === "local" && (
+                        {admin && row.source === "local" && (
                           <Button size="sm" variant="outline" disabled={openEdit.isPending || openDraft.isPending} onClick={() => openEdit.mutate(row.id)}>
                             <Pencil className="h-4 w-4" /> Editar
                           </Button>
@@ -959,7 +961,7 @@ export default function PurchasesPage() {
                                 />
                               </div>
 
-                              <div className="space-y-1">
+                              {admin && <div className="space-y-1">
                                 <Label htmlFor={`profit-${lineKey}`} className="text-xs">
                                   Ganancia sobre costo (%)
                                 </Label>
@@ -981,7 +983,7 @@ export default function PurchasesPage() {
                                     {priceChanged && ` (antes ${formatCurrency(item.product.price)})`}
                                   </p>
                                 )}
-                              </div>
+                              </div>}
                             </div>
 
                             <div className="mt-2.5 flex justify-end">
@@ -1066,7 +1068,7 @@ export default function PurchasesPage() {
         <PurchaseDetailModal
           selected={selected}
           onClose={() => setSelected(null)}
-          onEdit={selected.source === "local" ? () => openEdit.mutate(selected.id) : undefined}
+          onEdit={admin && selected.source === "local" ? () => openEdit.mutate(selected.id) : undefined}
           isOpeningEditor={openEdit.isPending}
         />
       )}

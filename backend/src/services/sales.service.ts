@@ -94,7 +94,7 @@ type CreatedSaleRecord = {
   requiresOperationalConfirmation: boolean;
 };
 
-function mapUserSummary(user?: { _id: unknown; name: string; email: string } | null) {
+function mapUserSummary(user?: { _id: unknown; name: string; email?: string } | null) {
   if (!user) {
     return null;
   }
@@ -102,7 +102,7 @@ function mapUserSummary(user?: { _id: unknown; name: string; email: string } | n
   return {
     id: String(user._id),
     name: user.name,
-    email: user.email,
+    email: user.email ?? "",
   };
 }
 
@@ -320,7 +320,7 @@ function mapSaleSummaryRow(input: {
     ticketPayload?: Record<string, unknown> | null;
   };
   sessionMap: Map<string, { _id: unknown; status: string; openedAt: Date; closedAt?: Date | null }>;
-  userMap: Map<string, { _id: unknown; name: string; email: string }>;
+  userMap: Map<string, { _id: unknown; name: string; email?: string }>;
 }) {
   const paymentMethod = normalizeLegacyPaymentMethod(String(input.row.paymentMethod ?? 'cash'));
   const paymentBreakdown = input.row.initialPayment === 0 ? [] : normalizePaymentBreakdown({
@@ -805,6 +805,7 @@ export class SalesService {
     if (clientReference) {
       const existing = await salesRepository.getSaleByClientReference(businessId, clientReference);
       if (existing) {
+        if (String(existing.createdByUserId) !== userId) throw new AppError('La referencia pertenece a otra operación', 409);
         const detail = await this.getSaleDetail(businessId, String(existing._id));
         return {
           sale: detail,
@@ -836,6 +837,7 @@ export class SalesService {
         if (clientReference && duplicate?.code === 11000 && duplicate.keyPattern?.clientReference) {
           const existing = await salesRepository.getSaleByClientReference(businessId, clientReference);
           if (existing) {
+            if (String(existing.createdByUserId) !== userId) throw new AppError('La referencia pertenece a otra operación', 409);
             const detail = await this.getSaleDetail(businessId, String(existing._id));
             return { sale: detail, items: detail.items };
           }

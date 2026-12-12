@@ -3,6 +3,7 @@ import { IUserRole } from '../models/User';
 import { AppError } from './appError';
 
 export interface JwtPayload {
+  sid: string;
   userId: string;
   businessId: string;
   role: IUserRole;
@@ -20,12 +21,12 @@ export function generateToken(payload: JwtPayload) {
   return jwt.sign(payload, secret, { expiresIn });
 }
 
-export function verifyToken(token: string): JwtPayload {
+export function verifyToken(token: string): JwtPayload & { exp: number } {
   const secret = process.env.JWT_SECRET;
 
   if (!secret) {
     throw new AppError('JWT_SECRET is not configured', 500);
   }
 
-  return jwt.verify(token, secret) as JwtPayload;
+  return jwt.verify(token, secret) as JwtPayload & { exp: number };
 }

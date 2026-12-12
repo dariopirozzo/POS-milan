@@ -30,7 +30,7 @@ type LegacyLink = { IdImputacion: number; Tipo: string; Importe: number };
 type LegacyPayment = { Item: number; Tipo: string; Importe: number; Anulado?: boolean };
 type LegacySale = {
   _id: Types.ObjectId; IdMovimiento: number; IdEntidad: number; Fecha: string; FechaAlta?: string;
-  FechaBaja?: string; UserAlta?: string; Numero: string; Tipo: string; comprobante?: string;
+  FechaBaja?: string | null; UserAlta?: string; Numero: string; Tipo: string; comprobante?: string;
   ImpTotal: number; Signo: number; CAE?: string; VtoCAE?: string;
   CodigoAFIP?: string | number;
   detalle?: HistoricalSaleLine[]; imputaciones?: LegacyLink[]; pagosDirectos?: LegacyPayment[];
@@ -59,8 +59,11 @@ function historicalInvoice(sale: LegacySale) {
   return canCreditInvoice(invoice) && invoice.total > 0 ? invoice : null;
 }
 
-function findHistoricalSale(businessId: Types.ObjectId, id: number) {
-  return db().collection<LegacySale>('sales').findOne({ businessId, source: 'dsi', IdMovimiento: id });
+function findHistoricalSale(businessId: Types.ObjectId, id: number, customerDsiId?: number) {
+  return db().collection<LegacySale>('sales').findOne({
+    businessId, source: 'dsi', IdMovimiento: id,
+    ...(customerDsiId === undefined ? {} : { IdEntidad: customerDsiId, Tipo: 'F', FechaBaja: null }),
+  });
 }
 
 async function hasLinkedCredit(businessId: Types.ObjectId, sale: LegacySale) {
@@ -127,7 +130,7 @@ function mapLegacySale(sale: LegacySale, refs: Awaited<ReturnType<typeof resolve
 }
 
 export const salesHistoryService = {
-  async list(business: string, from: string, to: string, page: number, limit: number) {
+  async list(business: string, from: string, to: string, page: number, limit: number, includeHistorical = true) {
     const owner = new Types.ObjectId(business);
     const { start, end } = salesHistoryRange(from, to);
     const native = { businessId: owner, source: { $ne: 'dsi' }, status: { $ne: 'cancelled' }, createdAt: { $gte: start, $lte: end } };
@@ -137,7 +140,7 @@ export const salesHistoryService = {
     const [keys, nativeCount, legacyCount] = await Promise.all([
       Sale.aggregate([
         { $match: { businessId: owner, $or: [
-          { source: 'dsi', Fecha: { $gte: from, $lte: to } },
+          ...(includeHistorical ? [legacy] : []),
           { source: { $ne: 'dsi' }, status: { $ne: 'cancelled' }, createdAt: { $gte: start, $lte: end } },
         ] } },
         { $project: {
@@ -154,7 +157,7 @@ export const salesHistoryService = {
         { $limit: limit },
       ]),
       Sale.countDocuments(native),
-      db().collection('sales').countDocuments(legacy),
+      includeHistorical ? db().collection('sales').countDocuments(legacy) : 0,
     ]);
 
     const [currentRows, importedRows] = await Promise.all([
@@ -168,9 +171,9 @@ export const salesHistoryService = {
     return { items, total: nativeCount + legacyCount };
   },
 
-  async getLegacy(business: string, id: number) {
+  async getLegacy(business: string, id: number, customerDsiId?: number) {
     const businessId = new Types.ObjectId(business);
-    const document = await findHistoricalSale(businessId, id);
+    const document = await findHistoricalSale(businessId, id, customerDsiId);
     if (!document) throw new AppError('Comprobante no encontrado', 404);
     const [raw] = await withHistoricalSaleLines([document]);
     const lines = raw.detalle ?? [];

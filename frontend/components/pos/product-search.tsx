@@ -1,4 +1,5 @@
 "use client";
+import { useRole } from "@/lib/auth/access";
 import { MAX_SALE_UNITS } from "@/lib/sale-limits";
 import { SupplierSelect } from "@/components/products/supplier-select";
 import { InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
@@ -196,6 +197,7 @@ export function ProductSearch({
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const processingScan = useRef(false);
   const [pendingAdds, setPendingAdds] = useState(0);
+  const admin = useRole() === "admin";
   const createProduct = useCreateProduct();
 
   useEffect(() => {
@@ -1016,6 +1018,7 @@ export function ProductSearch({
               </div>
 
               <div className="space-y-2">
+                {admin ? <>
                 <Label htmlFor="modal-margin">Ganancia sobre costo (%)</Label>
                 <Input
                   id="modal-margin"
@@ -1033,6 +1036,7 @@ export function ProductSearch({
                   }
                 />
                 <p className="text-sm text-[var(--muted)]">Precio calculado: {formatCurrency(Number((createForm.cost * (1 + createForm.profitPercentage / 100)).toFixed(2)))}</p>
+                </> : <><Label htmlFor="modal-price">Precio de venta</Label><Input id="modal-price" type="number" min="0" step="0.01" required value={createForm.price} onChange={e => setCreateForm({ ...createForm, price: Number(e.target.value) })} /></>}
               </div>
 
               <div className="space-y-2">
@@ -1048,7 +1052,7 @@ export function ProductSearch({
                     setCreateForm((previous) => ({
                       ...previous,
                       cost: Number(event.target.value),
-                      price: Number((Number(event.target.value) * (1 + previous.profitPercentage / 100)).toFixed(2)),
+                      price: !admin ? previous.price : Number((Number(event.target.value) * (1 + previous.profitPercentage / 100)).toFixed(2)),
                     }))
                   }
                 />

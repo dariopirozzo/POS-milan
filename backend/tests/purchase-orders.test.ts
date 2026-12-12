@@ -8,7 +8,7 @@ import { Product } from '../src/models/Product';
 import { Purchase } from '../src/models/Purchase';
 import { StockMovement } from '../src/models/StockMovement';
 import { openWorkbook } from '../src/services/purchase-orders/xlsx';
-import { generateToken } from '../src/utils/jwt';
+import { accountToken } from './helpers/auth';
 import { biobellusFixture, buildXlsx, cannonNpFixture, docFixture, ehmFixture, llFixture } from './helpers/xlsx-fixture';
 
 type Row = { id: string; sheetName: string; cell: string; code: string; name: string; price: number | null; priceStatus: string; quantity: number | null; unexpected?: string; block: string; unit: string; offerPrice?: number; notice?: string; unitsPerPack?: number };
@@ -27,7 +27,7 @@ async function setup(t: test.TestContext) {
   const address = server.address();
   if (!address || typeof address === 'string') throw Error('Servidor de prueba no disponible');
   process.env.JWT_SECRET = 'purchase-orders-test-secret';
-  const tokenFor = (businessId: Types.ObjectId) => generateToken({ businessId: String(businessId), userId: String(new Types.ObjectId()), role: 'admin', email: 'test@example.test' });
+  const tokenFor = accountToken;
   const call = (token: string) => async (path: string, init: { method?: string; body?: unknown; raw?: Buffer; fileName?: string } = {}) => {
     const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
       method: init.method ?? 'GET',
@@ -52,8 +52,8 @@ const cellValue = async (buffer: Buffer, sheet: number, ref: string) => {
 test('pedidos: plantillas, edición y descarga fiel sin tocar catálogo ni stock', async (t) => {
   const { tokenFor, call } = await setup(t);
   const businessId = new Types.ObjectId();
-  const api = call(tokenFor(businessId));
-  const other = call(tokenFor(new Types.ObjectId()));
+  const api = call(await tokenFor(businessId, 'employee'));
+  const other = call(await tokenFor(new Types.ObjectId()));
   const product = await Product.create({ businessId, name: 'Detergente', barcode: '02202', cost: 5, price: 10, profitPercentage: 100, stock: 7 });
 
   // DOC: artículos después de la fila 3719, títulos sin precio y cantidades previas.

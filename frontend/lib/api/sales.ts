@@ -50,3 +50,7 @@ export function deleteSale(id: string) {
     method: "DELETE",
   });
 }
+
+export function getSaleForReprint(id: string) {
+  return apiRequest<SaleDetail>(`/sales/${id}/reprint`, { method: "POST" });
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRole } from "@/lib/auth/access";
 import Link from "next/link";
 import { Boxes, Pencil, Trash2 } from "lucide-react";
 
@@ -36,6 +37,7 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
     return category?.trim() || "SIN RUBRO";
   };
 
+  const admin = useRole() === "admin";
   return (
     <Card className="border-[var(--whole-wheat)] bg-white/95">
       <CardHeader className="pb-3">
@@ -62,7 +64,7 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
                 <TableHead>Precio</TableHead>
                 <TableHead>Costo</TableHead>
                 <TableHead>Stock</TableHead>
-                <TableHead>Ganancia sobre costo</TableHead>
+                {admin && <TableHead>Ganancia sobre costo</TableHead>}
                 <TableHead className="text-right">Acciones</TableHead>
               </TableRow>
             </TableHeader>
@@ -98,7 +100,7 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
                         <Badge variant="default" tooltip={`Stock disponible: ${product.stock} unidades.`}>{product.stock}</Badge>
                       )}
                     </TableCell>
-                    <TableCell>{product.profitPercentage}%</TableCell>
+                    {admin && <TableCell>{product.profitPercentage}%</TableCell>}
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
                         <Button asChild variant="outline" size="icon" aria-label="Editar producto">
@@ -106,14 +108,14 @@ export function ProductTable({ products, page, total, totalPages, onPageChange, 
                             <Pencil className="h-4 w-4" />
                           </Link>
                         </Button>
-                        <Button
+                        {admin && <Button
                           variant="destructive"
                           size="icon"
                           aria-label="Eliminar producto"
                           onClick={() => onDelete(product.id)}
                         >
                           <Trash2 className="h-4 w-4" />
-                        </Button>
+                        </Button>}
                       </div>
                     </TableCell>
                   </TableRow>

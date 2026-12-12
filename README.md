@@ -10,7 +10,7 @@ Ejecutá este comando desde la raíz.
 npm run dev
 ```
 
-Abrí [http://localhost:3002](http://localhost:3002). En el primer ingreso, la app pide crear la cuenta administradora. La API corre en [http://localhost:4001/health](http://localhost:4001/health).
+Abrí [http://localhost:3002](http://localhost:3002). Si todavía no hay usuarios, la app indica que te pongas en contacto con el administrador. El alta de administradores es manual. Desde Configuración, los administradores pueden crear vendedores, gestionar su acceso y cerrar sesiones. La API corre en [http://localhost:4001/health](http://localhost:4001/health).
 
 El comando inicia MongoDB en `127.0.0.1:27028` con el replica set `milanLocal`. Prepara las colecciones e índices de `milan-db` según los modelos de la API. Los datos y el log se guardan en `.local/`. Ctrl+C detiene el frontend y el backend. MongoDB sigue en segundo plano.
 

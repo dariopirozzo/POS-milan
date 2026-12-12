@@ -10,6 +10,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils/appError';
 import { Supplier } from '../models/Supplier';
 import { createPaymentOrder, getPaymentOrders } from '../services/payment-orders.service';
+import { PaymentOrder } from '../models/PaymentOrder';
 import { PurchaseDraft } from '../models/PurchaseDraft';
 import { Product } from '../models/Product';
 import { purchasesService } from '../services/purchases.service';
@@ -51,16 +52,16 @@ const draftItemSchema = z.object({
   productId: z.string().regex(/^[a-fA-F0-9]{24}$/),
   quantity: z.number().int().positive().safe(),
   cost: draftNumberText,
-  profitPercentage: draftNumberText,
+  profitPercentage: draftNumberText.optional(),
 });
 const draftBody = z.object({ supplierId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(), supplier: z.string().max(200).default(''), invoiceNumber: z.string().max(100).default(''), notes: z.string().max(2000).default(''), items: z.array(draftItemSchema).max(200) });
 router.get('/drafts', asyncHandler(async (req, res) => {
   if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
   const drafts = await PurchaseDraft.find({ businessId: req.user.businessId }).sort({ updatedAt: -1 }).lean();
   const ids = [...new Set(drafts.flatMap(draft => draft.items.map(item => String(item.productId))))];
-  const products = await Product.find({ businessId: req.user.businessId, _id: { $in: ids } }).select('name barcode price cost profitPercentage').lean();
+  const products = await Product.find({ businessId: req.user.businessId, _id: { $in: ids } }).select(req.user.role === 'employee' ? 'name barcode price cost' : 'name barcode price cost profitPercentage').lean();
   const productMap = new Map(products.map(product => [String(product._id), product]));
-  res.json({ items: drafts.map(draft => ({ id: String(draft._id), supplierId: draft.supplierId ? String(draft.supplierId) : undefined, supplier: draft.supplier, invoiceNumber: draft.invoiceNumber, notes: draft.notes, items: draft.items.map(item => ({ ...item, productId: String(item.productId), product: productMap.get(String(item.productId)) })), createdAt: draft.createdAt, updatedAt: draft.updatedAt })) });
+  res.json({ items: drafts.map(draft => ({ id: String(draft._id), supplierId: draft.supplierId ? String(draft.supplierId) : undefined, supplier: draft.supplier, invoiceNumber: draft.invoiceNumber, notes: draft.notes, items: draft.items.map(item => ({ ...item, profitPercentage: req.user?.role === 'admin' ? item.profitPercentage : undefined, productId: String(item.productId), product: productMap.get(String(item.productId)) })), createdAt: draft.createdAt, updatedAt: draft.updatedAt })) });
 }));
 router.put('/drafts/:id?', asyncHandler(async (req, res) => {
   if (!req.user?.businessId) throw new AppError('Unauthorized', 401);
@@ -101,7 +102,7 @@ router.get('/', validate(z.object({
   const businessId = new Types.ObjectId(req.user.businessId);
   const page = Number(req.query.page || 1);
   const limit = 25;
-  if (!req.query.source) {
+  if (!req.query.source && req.user.role === 'admin') {
     const filter = { businessId };
     const [rows, localCount, historicalCount] = await Promise.all([
       Purchase.aggregate([
@@ -165,15 +166,19 @@ router.get('/', validate(z.object({
     res.json({ items: items.map(item => ({ id: String(item.IdMovimiento), source: 'dsi', kind: item.Tipo, date: item.Fecha, supplier: names.get(item.IdEntidad) ?? `Proveedor #${item.IdEntidad}`, document: item.comprobante, number: item.Numero, total: item.ImpTotal, cancelled: Boolean(item.FechaBaja) })), total, page });
     return;
   }
-  const filter = { businessId };
+  const filter = { businessId, source: { $ne: 'dsi' } };
   const [items, total] = await Promise.all([
     Purchase.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Purchase.countDocuments(filter),
   ]);
+  const orderedIds = await PaymentOrder.distinct('purchaseId', {
+    businessId, source: 'local', dsiCancelled: { $ne: true }, purchaseId: { $in: items.map(item => String(item._id)) },
+  });
+  const hasOrder = new Set(orderedIds);
   res.json({
     items: items.map(item => ({
       id: String(item._id),
-      source: 'local',
+      source: 'local', hasPaymentOrder: hasOrder.has(String(item._id)),
       date: item.createdAt,
       supplier: item.supplier,
       number: item.invoiceNumber ?? (item.purchaseNumber ? String(item.purchaseNumber).padStart(4, '0') : undefined),
@@ -227,7 +232,7 @@ router.get('/:id', validate(z.object({
     return;
   }
   if (!Types.ObjectId.isValid(req.params.id) || req.params.id.length !== 24) throw new AppError('Identificador inválido', 400);
-  const purchase = await Purchase.findOne({ _id: req.params.id, businessId }).lean();
+  const purchase = await Purchase.findOne({ _id: req.params.id, businessId, source: { $ne: 'dsi' } }).lean();
   if (!purchase) throw new AppError('Compra no encontrada', 404);
   const [items, supplierDetails, paymentOrders] = await Promise.all([
     PurchaseItem.find({ purchaseId: purchase._id }).populate({

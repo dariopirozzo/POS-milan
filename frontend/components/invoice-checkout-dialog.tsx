@@ -25,7 +25,8 @@ type InvoiceRecipient = Pick<Customer, "name"> & Omit<SaleCustomer, "id" | "name
 
 type InvoiceCheckoutDialogProps = {
   customer?: InvoiceRecipient | null;
-  total: number;
+  total?: number;
+  requiresIdentification?: boolean;
   initialLetter?: InvoiceLetter;
   initialError?: string | null;
   savedCustomer?: boolean;
@@ -34,12 +35,12 @@ type InvoiceCheckoutDialogProps = {
 };
 
 export function InvoiceCheckoutDialog({
-  customer, total, initialLetter, initialError, savedCustomer = Boolean(customer), onClose, onConfirm,
+  customer, total, requiresIdentification, initialLetter, initialError, savedCustomer = Boolean(customer), onClose, onConfirm,
 }: InvoiceCheckoutDialogProps) {
   const Frame = useContext(PosContext) ? PosFormPanel : Modal;
   const storedCondition = customer?.conditionIvaReceptorId ?? 5;
   const customerRequiresA = INVOICE_A_CONDITIONS.some(option => option.value === storedCondition);
-  const canOmitDocument = total < CONSUMER_IDENTIFICATION_MINIMUM && storedCondition === 5;
+  const canOmitDocument = (requiresIdentification === undefined ? total !== undefined && total < CONSUMER_IDENTIFICATION_MINIMUM : !requiresIdentification) && storedCondition === 5;
   const [letter, setLetter] = useDraftField<InvoiceLetter | null>("invoice.letter", initialLetter ?? null);
   const [name, setName] = useDraftField("invoice.name", customer?.name ?? "");
   const [address, setAddress] = useDraftField("invoice.address", customer?.address ?? "");
@@ -262,6 +263,7 @@ export function ExistingSaleInvoiceDialog({
     <InvoiceCheckoutDialog
       customer={customer}
       total={sale.data.total}
+      requiresIdentification={sale.data.requiresIdentification}
       initialLetter={initialLetter}
       initialError={sale.data.billingError}
       savedCustomer={false}

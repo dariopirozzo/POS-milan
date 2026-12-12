@@ -23,6 +23,7 @@ export type AuthUser = {
   id: string;
   name: string;
   email: string;
+  username?: string;
   role: "admin" | "employee";
   businessId: string;
   createdAt: string;
@@ -34,18 +35,8 @@ export type AuthSession = {
 };
 
 export type LoginInput = {
-  email: string;
+  identifier: string;
   password: string;
-};
-
-export type RegisterInput = {
-  name: string;
-  email: string;
-  password: string;
-};
-
-export type AuthBootstrapStatus = {
-  requiresSetup: boolean;
 };
 
 export type DashboardMetrics = {
@@ -187,6 +178,7 @@ export type SaleCustomer = {
 export type FiscalCreditNoteData = FiscalInvoiceData & { reason: string };
 
 export type SaleSummary = {
+  paymentMethodCount?: number;
   id: string;
   status: SaleStatus;
   ticketNumber: number | null;
@@ -222,6 +214,9 @@ export type SaleDetailItem = {
 };
 
 export type SaleDetail = SaleSummary & {
+  hasCustomer?: boolean;
+  fiscalReference?: Pick<FiscalInvoiceData, "voucherNumber" | "cae"> | null;
+  requiresIdentification?: boolean;
   creditNote?: FiscalCreditNoteData | null;
   creditNotePending?: boolean;
   creditNoteReason?: string;
@@ -380,6 +375,7 @@ export type SettingsProfile = {
   id: string;
   name: string;
   email: string;
+  username?: string;
   role: "admin" | "employee";
   createdAt: string;
 };

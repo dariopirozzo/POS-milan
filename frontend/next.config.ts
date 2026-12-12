@@ -1,9 +1,14 @@
 import withPWAInit from "next-pwa";
+import defaultCaching from "next-pwa/cache";
 import type { NextConfig } from "next";
 
 const withPWA = withPWAInit({
   dest: "public",
   disable: process.env.NODE_ENV === "development",
+  runtimeCaching: [
+    { urlPattern: ({ request }: { request: Request }) => request.headers.has("authorization") || new URL(request.url).pathname.endsWith("/auth/login-status"), handler: "NetworkOnly" },
+    ...defaultCaching,
+  ],
   register: true,
   skipWaiting: true,
 });

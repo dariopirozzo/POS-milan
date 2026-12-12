@@ -4,6 +4,8 @@ import { useState } from "react";
 import { Building2, ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmployeesCard } from "./employees-card";
+import { SessionsCard } from "./sessions-card";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -266,8 +268,8 @@ export default function SettingsPage() {
       title="Configuración"
       subtitle="Perfil, seguridad y datos fiscales del negocio"
       headerVariant="settings"
-      headerBadge="3 secciones"
-      headerBadgeTooltip="La configuración está organizada en perfil, seguridad y datos fiscales del negocio."
+      headerBadge="5 secciones"
+      headerBadgeTooltip="La configuración está organizada en perfil, seguridad, vendedores, sesiones y datos fiscales del negocio."
     >
       <div className="space-y-4">
         {isLoading ? (
@@ -278,6 +280,8 @@ export default function SettingsPage() {
           </div>
         ) : data ? (
           <div className="grid gap-4 lg:grid-cols-2">
+            <EmployeesCard />
+            <SessionsCard />
             <ProfileCard key={`${data.profile.id}-${data.profile.email}`} data={data} />
             <PasswordCard />
             <BusinessSettingsCard key={`${data.business.id}-${data.business.updatedAt}`} data={data} />

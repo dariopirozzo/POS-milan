@@ -9,7 +9,7 @@ import { PurchaseItem } from '../src/models/PurchaseItem';
 import { PaymentOrder } from '../src/models/PaymentOrder';
 import { StockMovement } from '../src/models/StockMovement';
 import { Supplier } from '../src/models/Supplier';
-import { generateToken } from '../src/utils/jwt';
+import { accountToken } from './helpers/auth';
 
 test('proveedores y compras están aislados y una compra actualiza el catálogo', async (t) => {
   const database = `milan-purchases-test-${randomUUID()}`;
@@ -27,7 +27,7 @@ test('proveedores y compras están aislados y una compra actualiza el catálogo'
   process.env.JWT_SECRET = 'purchases-test-secret';
   const businessId = new Types.ObjectId();
   const otherBusiness = new Types.ObjectId();
-  const token = generateToken({ businessId: String(businessId), userId: String(new Types.ObjectId()), role: 'admin', email: 'test@example.test' });
+  const token = await accountToken(businessId);
   const request = async (path: string, method = 'GET', body?: unknown) => {
     const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
       method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

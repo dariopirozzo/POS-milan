@@ -24,8 +24,10 @@ import { Input } from "@/components/ui/input";
 import { Modal, ModalPanel } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import { apiRequest } from "@/lib/api/client";
-import { getSaleDetail } from "@/lib/api/sales";
+import { ThermalSalePrintButton } from "@/components/thermal-sale-print-button";
+import { getSaleDetail, getSaleForReprint } from "@/lib/api/sales";
 import type { Customer, SinglePaymentMethod } from "@/lib/api/types";
+import { toPrintableSale } from "@/lib/printing/historical-sale";
 import { downloadDeliveryNotePdf } from "@/lib/printing/delivery-note";
 import { downloadSaleReceiptPdf } from "@/lib/printing/sale-receipt";
 import { formatCurrency } from "@/lib/utils";
@@ -42,10 +44,11 @@ type AccountSale = {
   id: string;
   source: "milan" | "dsi";
   sourceId: string;
-  total: number;
-  paid: number;
+  total?: number;
+  paid?: number;
+  hasPayments?: boolean;
   balance: number;
-  initialPayment: number;
+  initialPayment?: number;
   ticketNumber: number | null;
   displayNumber: string;
   documentLabel: string | null;
@@ -54,8 +57,8 @@ type AccountSale = {
   billingStatus: "not_applicable" | "pending" | "billed";
   voucherType: number | null;
   voucherNumber: number | null;
-  items: Array<{ name: string; quantity: number; price: number; total: number }>;
-  receipts: { reference: string; amount: number; method: SinglePaymentMethod | "legacy"; label?: string; createdAt: string }[];
+  items: Array<{ name: string; quantity: number; price?: number; total?: number }>;
+  receipts?: { reference: string; amount: number; method: SinglePaymentMethod | "legacy"; label?: string; createdAt: string }[];
 };
 
 function documentLabel(type: number | null, number: number | null) {
@@ -74,10 +77,12 @@ function dateLabel(value: string) {
 }
 
 export function CustomerAccount({
+  admin,
   customer,
   onClose,
   onNewSale,
 }: {
+  admin: boolean;
   customer: Customer;
   onClose: () => void;
   onNewSale: () => void;
@@ -98,7 +103,7 @@ export function CustomerAccount({
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<SinglePaymentMethod>("cash");
   const [reference, setReference] = useState("");
-  const key = ["customers", "account", customer.id];
+  const key = ["customers", "account", customer.id, admin];
   const query = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => apiRequest<AccountSale[]>(`/customers/${customer.id}/account`, { signal }),
@@ -127,8 +132,8 @@ export function CustomerAccount({
     return (!dateFrom || date >= dateFrom) && (!dateTo || date <= dateTo);
   }), [dateFormatter, dateFrom, dateTo, sales]);
   const metrics = useMemo(() => {
-    const total = dateFilteredSales.reduce((sum, sale) => sum + sale.total, 0);
-    const paid = dateFilteredSales.reduce((sum, sale) => sum + sale.paid, 0);
+    const total = dateFilteredSales.reduce((sum, sale) => sum + (sale.total ?? 0), 0);
+    const paid = dateFilteredSales.reduce((sum, sale) => sum + (sale.paid ?? 0), 0);
     const balance = dateFilteredSales.reduce((sum, sale) => sum + sale.balance, 0);
     return {
       total,
@@ -149,18 +154,26 @@ export function CustomerAccount({
     setMethod("cash");
     setReference(crypto.randomUUID());
   };
-  const downloadRemittance = async (saleId: string) => {
+  const getDocumentSale = async (sale: AccountSale) => {
+    if (sale.source === "milan") return admin ? getSaleDetail(sale.sourceId) : getSaleForReprint(sale.sourceId);
+    const document = await apiRequest<{
+      sale: Parameters<typeof toPrintableSale>[0];
+      business?: NonNullable<Parameters<typeof toPrintableSale>[1]>;
+    }>(`/customers/${customer.id}/account/${sale.sourceId}/reprint`, { method: "POST" });
+    return toPrintableSale(document.sale, document.business);
+  };
+  const downloadRemittance = async (sale: AccountSale) => {
     try {
-      downloadDeliveryNotePdf(await getSaleDetail(saleId));
+      downloadDeliveryNotePdf(await getDocumentSale(sale));
     } catch {
       toast.error("No se pudo descargar el remito");
     }
   };
-  const downloadInvoice = async (saleId: string) => {
+  const downloadInvoice = async (sale: AccountSale) => {
     try {
-      await downloadSaleReceiptPdf(await getSaleDetail(saleId));
+      await downloadSaleReceiptPdf(await getDocumentSale(sale));
     } catch {
-      toast.error("No se pudo descargar la factura");
+      toast.error("No se pudo descargar el comprobante");
     }
   };
 
@@ -194,7 +207,7 @@ export function CustomerAccount({
         </header>
 
         <div className="space-y-5 p-4 sm:p-6">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {admin && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-2xl border bg-white p-4 shadow-[var(--shadow-sm)]">
               <div className="flex items-center gap-2 text-sm text-[var(--muted)]"><WalletCards className="h-4 w-4" />Saldo pendiente</div>
               <p className={`mt-2 text-2xl font-bold ${metrics.balance > 0 ? "text-[var(--danger)]" : "text-[var(--success)]"}`}>
@@ -217,7 +230,7 @@ export function CustomerAccount({
               <p className="mt-2 text-xl font-bold">{dateFilteredSales[0] ? dateLabel(dateFilteredSales[0].createdAt) : "Sin compras"}</p>
               <p className="mt-1 text-xs text-[var(--muted)]">Movimientos registrados en Milan</p>
             </div>
-          </div>
+          </div>}
 
           <div className="flex flex-col gap-3 border-b sm:flex-row sm:items-center sm:justify-between">
             <h3 className="border-b-2 border-[var(--primary)] px-3 py-3 text-sm font-semibold">Estado de cuenta Milan</h3>
@@ -228,7 +241,7 @@ export function CustomerAccount({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-semibold">Ventas y cobros</h3>
-                  <p className="text-sm text-[var(--muted)]">Abrí una venta para ver productos, cobros y comprobante.</p>
+                  <p className="text-sm text-[var(--muted)]">{admin ? "Abrí una venta para ver productos, cobros y comprobante." : "Abrí una venta para ver sus productos y acciones."}</p>
                 </div>
                 <div className="flex flex-wrap items-end gap-2 rounded-xl border bg-white p-2">
                   <div className="space-y-1">
@@ -267,7 +280,7 @@ export function CustomerAccount({
                 <div className="flex rounded-xl border bg-[var(--background)] p-1">
                   {([
                     ["all", "Todas"],
-                    ["outstanding", `Pendientes (${metrics.outstanding})`],
+                    ["outstanding", admin ? `Pendientes (${metrics.outstanding})` : "Pendientes"],
                     ["paid", "Pagadas"],
                   ] as const).map(([value, label]) => (
                     <button
@@ -300,12 +313,12 @@ export function CustomerAccount({
               <div className="space-y-3">
                 {visibleSales.map(sale => {
                   const isExpanded = expanded === sale.id;
-                  const status = sale.balance === 0 ? "Pagada" : sale.paid > 0 ? "Pago parcial" : "Pendiente";
+                  const status = sale.balance === 0 ? "Pagada" : (sale.hasPayments ?? (sale.paid ?? 0) > 0) ? "Pago parcial" : "Pendiente";
                   return (
                     <article key={sale.id} className="overflow-hidden rounded-2xl border bg-white">
                       <button
                         type="button"
-                        className="grid w-full gap-3 p-4 text-left sm:grid-cols-[minmax(0,1.4fr)_auto_auto] sm:items-center"
+                        className={`grid w-full gap-3 p-4 text-left sm:items-center ${admin ? "sm:grid-cols-[minmax(0,1.4fr)_auto_auto]" : "sm:grid-cols-[minmax(0,1fr)_auto]"}`}
                         onClick={() => setExpanded(isExpanded ? null : sale.id)}
                         aria-expanded={isExpanded}
                       >
@@ -318,10 +331,10 @@ export function CustomerAccount({
                           </div>
                           <p className="mt-1 text-sm text-[var(--muted)]">{dateLabel(sale.createdAt)} · {sale.documentLabel ?? documentLabel(sale.voucherType, sale.voucherNumber)}</p>
                         </div>
-                        <div className="text-left sm:text-right">
+                        {admin && <div className="text-left sm:text-right">
                           <p className="text-xs text-[var(--muted)]">Total</p>
-                          <p className="font-semibold tabular-nums">{formatCurrency(sale.total)}</p>
-                        </div>
+                          <p className="font-semibold tabular-nums">{formatCurrency(sale.total ?? 0)}</p>
+                        </div>}
                         <div className="flex items-center justify-between gap-3 sm:justify-end">
                           <div className="text-right">
                             <p className="text-xs text-[var(--muted)]">Saldo</p>
@@ -335,7 +348,7 @@ export function CustomerAccount({
 
                       {isExpanded && (
                         <div className="border-t bg-[var(--background)] p-4 sm:p-5">
-                          <div className="grid gap-5 lg:grid-cols-2">
+                          <div className={admin ? "grid gap-5 lg:grid-cols-2" : undefined}>
                             <div className="rounded-xl border bg-white p-4">
                               <h4 className="flex items-center gap-2 font-semibold"><Package className="h-4 w-4" />Productos</h4>
                               <div className="mt-3 space-y-2">
@@ -343,31 +356,31 @@ export function CustomerAccount({
                                   <div key={`${sale.id}-${index}`} className="flex items-start justify-between gap-3 text-sm">
                                     <div className="min-w-0">
                                       <p className="font-medium">{item.name}</p>
-                                      <p className="text-xs text-[var(--muted)]">{item.quantity} × {formatCurrency(item.price)}</p>
+                                      <p className="text-xs text-[var(--muted)]">{item.quantity}{admin && ` × ${formatCurrency(item.price ?? 0)}`}</p>
                                     </div>
-                                    <span className="font-semibold tabular-nums">{formatCurrency(item.total)}</span>
+                                    {admin && <span className="font-semibold tabular-nums">{formatCurrency(item.total ?? 0)}</span>}
                                   </div>
                                 ))}
                               </div>
                             </div>
-                            <div className="rounded-xl border bg-white p-4">
+                            {admin && <div className="rounded-xl border bg-white p-4">
                               <h4 className="flex items-center gap-2 font-semibold"><WalletCards className="h-4 w-4" />Cobros</h4>
                               <div className="mt-3 space-y-2 text-sm">
-                                {sale.initialPayment > 0 && (
+                                {(sale.initialPayment ?? 0) > 0 && (
                                   <div className="flex items-center justify-between gap-3">
                                     <span>{dateLabel(sale.createdAt)} · Pago inicial</span>
-                                    <span className="font-semibold">{formatCurrency(sale.initialPayment)}</span>
+                                    <span className="font-semibold">{formatCurrency(sale.initialPayment ?? 0)}</span>
                                   </div>
                                 )}
-                                {sale.receipts.map(payment => (
+                                {sale.receipts?.map(payment => (
                                   <div key={payment.reference} className="flex items-center justify-between gap-3">
                                     <span>{dateLabel(payment.createdAt)} · {payment.label ?? methods[payment.method]}</span>
                                     <span className="font-semibold">{formatCurrency(payment.amount)}</span>
                                   </div>
                                 ))}
-                                {!sale.initialPayment && !sale.receipts.length && <p className="text-[var(--muted)]">Sin cobros registrados.</p>}
+                                {!sale.initialPayment && !sale.receipts?.length && <p className="text-[var(--muted)]">Sin cobros registrados.</p>}
                                 <div className="mt-3 flex justify-between border-t pt-3 font-semibold">
-                                  <span>Total cobrado</span><span>{formatCurrency(sale.paid)}</span>
+                                  <span>Total cobrado</span><span>{formatCurrency(sale.paid ?? 0)}</span>
                                 </div>
                                 <div className="flex justify-between font-bold">
                                   <span>Saldo</span>
@@ -376,16 +389,22 @@ export function CustomerAccount({
                                   </Badge>
                                 </div>
                               </div>
-                            </div>
+                            </div>}
                           </div>
 
                           <div className="mt-4 flex flex-wrap gap-2">
-                            {sale.source === "milan" && <Button size="sm" variant="outline" onClick={() => void downloadRemittance(sale.sourceId)}>
+                            {(!admin || sale.source === "milan") && <Button size="sm" variant="outline" onClick={() => void downloadRemittance(sale)}>
                               <FileText className="h-4 w-4" />Descargar remito PDF
                             </Button>}
-                            {sale.source === "milan" && sale.billingStatus === "billed" && sale.invoiceType === "fiscal_ticket" && (
+                            {!admin && <>
+                              <ThermalSalePrintButton loadSale={() => getDocumentSale(sale)} />
+                              <Button size="sm" variant="outline" onClick={() => void downloadInvoice(sale)}>
+                                <ReceiptText className="h-4 w-4" />Descargar comprobante PDF
+                              </Button>
+                            </>}
+                            {admin && sale.source === "milan" && sale.billingStatus === "billed" && sale.invoiceType === "fiscal_ticket" && (
                               <>
-                                <Button size="sm" variant="outline" onClick={() => void downloadInvoice(sale.sourceId)}>
+                                <Button size="sm" variant="outline" onClick={() => void downloadInvoice(sale)}>
                                   <ReceiptText className="h-4 w-4" />Descargar factura PDF
                                 </Button>
                                 <SaleCreditNoteButton saleId={sale.sourceId} />
@@ -437,7 +456,7 @@ export function CustomerAccount({
     </Modal>
       {invoiceSaleId && (
         <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
-          onIssued={async (sale) => { await downloadSaleReceiptPdf(sale); }} />
+          onIssued={async (sale) => { await downloadSaleReceiptPdf(admin ? sale : await getSaleForReprint(sale.id)); }} />
       )}
     </>
   );

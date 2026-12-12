@@ -29,7 +29,7 @@ const owner = (businessId?: string) => {
 
 router.use(authMiddleware);
 router.get('/', validate(z.object({ body: empty, params: empty, query: empty })), asyncHandler(async (req, res) => {
-  const suppliers = await Supplier.find({ businessId: owner(req.user?.businessId) }).sort({ name: 1 }).lean();
+  const suppliers = await Supplier.find({ businessId: owner(req.user?.businessId) }).select(req.user?.role === 'employee' ? 'name email phone address documentNumber notes inactive' : '').sort({ name: 1 }).lean();
   res.json(suppliers.map(({ _id, ...supplier }) => ({ ...supplier, id: String(_id) })));
 }));
 router.post('/', validate(z.object({ body: fields, params: empty, query: empty })), asyncHandler(async (req, res) => {
@@ -52,7 +52,7 @@ router.get('/:id/purchases', validate(z.object({ body: empty, params: z.object({
   const limit = 200;
   const [local, historical] = await Promise.all([
     Purchase.find({ businessId, $or: [{ supplierId: supplier._id }, { supplierId: { $exists: false }, supplier: supplier.name }] }).sort({ createdAt: -1 }).limit(limit).lean(),
-    typeof supplier.dsiId === 'number'
+    req.user?.role === 'admin' && typeof supplier.dsiId === 'number'
       ? Purchase.db.db!.collection('purchases').find(
           { businessId, source: 'dsi', IdEntidad: supplier.dsiId, Tipo: 'F' },
           { projection: { Fecha: 1, IdMovimiento: 1, comprobante: 1, Numero: 1, ImpTotal: 1, FechaBaja: 1, imputaciones: 1 } },

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRole } from "@/lib/auth/access";
 import { MAX_SALE_UNITS } from "@/lib/sale-limits";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Plus, X } from "lucide-react";
@@ -182,8 +183,10 @@ function SalePanel({ workspace, tab, active, products, loading, ensureOpen }: {
 }
 
 function Receipt({ sale, close }: { sale: SaleDetail; close: () => void }) {
+  const admin = useRole() === "admin";
   const [url, setUrl] = useState("");
   useEffect(() => {
+    if (!admin) return;
     let alive = true;
     let release: (() => void) | undefined;
     void createSaleReceiptPreview(sale).then(preview => {
@@ -192,13 +195,13 @@ function Receipt({ sale, close }: { sale: SaleDetail; close: () => void }) {
       setUrl(preview.url);
     }).catch(() => { if (alive) toast.warning("Venta registrada. No se pudo abrir la vista previa."); });
     return () => { alive = false; release?.(); };
-  }, [sale]);
-  return <section aria-label="Vista previa de ticket" className="rounded-xl border bg-white p-4">
+  }, [sale, admin]);
+  return <section aria-label={admin ? "Vista previa de ticket" : "Ticket de venta"} className="rounded-xl border bg-white p-4">
     <div className="mb-4 flex flex-wrap items-center gap-2">
       <strong className="mr-auto">Ticket de venta</strong>
       <ThermalSalePrintButton sale={sale} />
       <Button onClick={close}>Cerrar ticket</Button>
     </div>
-    {url && <iframe title="Vista previa del ticket" src={`${url}#toolbar=0`} className="h-[65vh] w-full" />}
+    {admin && url && <iframe title="Vista previa del ticket" src={`${url}#toolbar=0`} className="h-[65vh] w-full" />}
   </section>;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRole } from "@/lib/auth/access";
 import { SupplierSelect } from "@/components/products/supplier-select";
 
 import { useProductCategories } from "@/lib/hooks/use-products";
@@ -70,9 +71,10 @@ export function ProductForm({
       alternateBarcodes: previous.alternateBarcodes?.filter((code) => code !== barcode),
     })),
   });
+  const admin = useRole() === "admin";
   const isEditMode = mode === "edit";
   const updatedAtDate = updatedAt ? new Date(updatedAt) : null;
-  const salePrice = initialValues && isEditMode && values.cost === initialValues.cost &&
+  const salePrice = !admin ? values.price : initialValues && isEditMode && values.cost === initialValues.cost &&
     (values.cost === 0 || values.profitPercentage === normalizedInitial.profitPercentage)
     ? initialValues.price
     : Number((values.cost * (1 + values.profitPercentage / 100)).toFixed(2));
@@ -247,6 +249,7 @@ export function ProductForm({
             </div>
 
             <div className="space-y-2">
+              {admin ? <>
               <Label htmlFor="profitPercentage">Porcentaje de ganancia (%)</Label>
               <Input
                 id="profitPercentage"
@@ -258,6 +261,7 @@ export function ProductForm({
                 onChange={(event) => handleChange("profitPercentage", Number(event.target.value))}
               />
               <p className="text-sm text-[var(--muted)]">Precio de venta: {new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" }).format(salePrice)}</p>
+              </> : <><Label htmlFor="salePrice">Precio de venta</Label><Input id="salePrice" type="number" min="0" step="0.01" required value={values.price} onChange={event => handleChange("price", Number(event.target.value))} /></>}
             </div>
 
             <div className="space-y-2">

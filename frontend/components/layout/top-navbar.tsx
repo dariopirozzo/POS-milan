@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { NotificationsMenu } from "@/components/layout/notifications-menu";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { apiRequest } from "@/lib/api/client";
 import type { AuthSession } from "@/lib/api/types";
 import { clearStoredAuthSession, getStoredAuthSession, subscribeToAuthSession } from "@/lib/auth/session";
 import { useCashRegisterOverview } from "@/lib/hooks/use-cash-register";
@@ -51,6 +52,9 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
   const isSyncingOfflineSales = !isOffline && (offlineQueue.data?.pendingCount ?? 0) > 0;
 
   const completeLogout = () => {
+    void apiRequest("/auth/logout", { method: "POST" }).catch(() => {
+      toast.warning("Saliste de este equipo. No se pudo confirmar el cierre en el servidor.");
+    });
     clearStoredAuthSession();
     router.replace("/login");
   };
@@ -201,7 +205,7 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
                 Sin conexión
               </span></Tooltip>
             ) : null}
-            <NotificationsMenu />
+            {session?.user.role === "admin" && <NotificationsMenu />}
 
             {session ? (
               <div className="flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--border)] bg-white px-2.5 py-2">
@@ -210,7 +214,7 @@ export function TopNavbar({ title, subtitle, variant = "default", badge, badgeTo
                 </div>
                 <div className="hidden min-w-0 sm:block">
                   <p className="truncate text-sm font-semibold text-[var(--foreground)]">{session.user.name}</p>
-                  <p className="truncate text-xs text-[var(--muted)]">{session.user.email}</p>
+                  <p className="truncate text-xs text-[var(--muted)]">{session.user.username ?? session.user.email}</p>
                 </div>
                 <Button
                   variant="ghost"

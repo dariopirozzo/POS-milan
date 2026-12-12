@@ -1,3 +1,4 @@
+import { employeeSettingsRoutes } from './employee-settings.routes';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
@@ -55,6 +56,7 @@ const businessUpdateSchema = z.object({
 });
 
 router.use(authMiddleware);
+router.use('/employees', employeeSettingsRoutes);
 router.get('/', validate(noInputSchema), getSettings);
 router.put('/profile', validate(updateProfileSchema), updateProfile);
 router.put('/password', validate(changePasswordSchema), changePassword);

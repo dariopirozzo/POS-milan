@@ -1,5 +1,6 @@
 "use client";
 
+import { useRole } from "@/lib/auth/access";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, Pencil, Plus, Search, Truck } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -21,6 +22,7 @@ import { getSupplierPurchases, getSuppliers, saveSupplier, type Supplier, type S
 const empty: SupplierInput = { name: "", email: "", phone: "", documentNumber: "", address: "", notes: "", inactive: false };
 
 export default function SuppliersPage() {
+  const admin = useRole() === "admin";
   const queryClient = useQueryClient();
   const suppliers = useQuery({ queryKey: ["suppliers"], queryFn: ({ signal }) => getSuppliers(signal) });
   const [search, setSearch] = useState("");
@@ -67,13 +69,13 @@ export default function SuppliersPage() {
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5" /> Proveedores</CardTitle>
-          <Button onClick={() => open()}><Plus className="h-4 w-4" /> Nuevo proveedor</Button>
+          {admin && <Button onClick={() => open()}><Plus className="h-4 w-4" /> Nuevo proveedor</Button>}
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="relative max-w-md"><Search className="absolute left-3 top-3 h-4 w-4 text-[var(--muted)]" /><Input className="pl-9" placeholder="Buscar por nombre, documento o teléfono" value={search} onChange={event => setSearch(event.target.value)} /></div>
           {suppliers.isLoading ? <p>Cargando proveedores...</p> : suppliers.isError ? <p role="alert">No se pudieron cargar los proveedores.</p> : (
             <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Nombre</TableHead><TableHead>Documento</TableHead><TableHead>Contacto</TableHead><TableHead>Estado</TableHead><TableHead /></TableRow></TableHeader>
-              <TableBody>{filtered.map(supplier => <TableRow key={supplier.id}><TableCell>{supplier.name}</TableCell><TableCell>{supplier.documentNumber || "—"}</TableCell><TableCell>{supplier.phone || supplier.email || "—"}</TableCell><TableCell><Badge variant={supplier.inactive ? "outline" : "success"}>{supplier.inactive ? "Inactivo" : "Activo"}</Badge></TableCell><TableCell className="space-x-2 whitespace-nowrap"><Button variant="outline" size="sm" onClick={() => setViewing(supplier)}><Eye className="h-4 w-4" /> Detalle</Button><Button variant="outline" size="sm" onClick={() => open(supplier)}><Pencil className="h-4 w-4" /> Editar</Button></TableCell></TableRow>)}</TableBody>
+              <TableBody>{filtered.map(supplier => <TableRow key={supplier.id}><TableCell>{supplier.name}</TableCell><TableCell>{supplier.documentNumber || "—"}</TableCell><TableCell>{supplier.phone || supplier.email || "—"}</TableCell><TableCell><Badge variant={supplier.inactive ? "outline" : "success"}>{supplier.inactive ? "Inactivo" : "Activo"}</Badge></TableCell><TableCell className="space-x-2 whitespace-nowrap"><Button variant="outline" size="sm" onClick={() => setViewing(supplier)}><Eye className="h-4 w-4" /> Detalle</Button>{admin && <Button variant="outline" size="sm" onClick={() => open(supplier)}><Pencil className="h-4 w-4" /> Editar</Button>}</TableCell></TableRow>)}</TableBody>
             </Table>{filtered.length === 0 && <p className="py-6 text-center text-sm text-[var(--muted)]">No hay proveedores para mostrar.</p>}</div>
           )}
         </CardContent>

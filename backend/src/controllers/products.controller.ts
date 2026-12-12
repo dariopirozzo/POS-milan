@@ -12,6 +12,14 @@ function assertUserBusiness(req: Request) {
   return businessId;
 }
 
+function operationalProduct(product: { toObject?: () => Record<string, unknown> } & object) {
+  const data = { ...(product.toObject ? product.toObject() : product) } as Record<string, unknown>;
+  const { _id, name, barcode, alternateBarcodes, category, supplier, supplierId, cost, price, stock,
+    minimumStock, vatTreatment, createdAt, updatedAt } = data;
+  return { _id, name, barcode, alternateBarcodes, category, supplier, supplierId, cost, price, stock,
+    minimumStock, vatTreatment, createdAt, updatedAt };
+}
+
 export const getProducts = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
 
@@ -24,13 +32,13 @@ export const getProducts = asyncHandler(async (req: Request, res: Response) => {
     stock: req.query.stock as 'in_stock' | 'out_of_stock' | 'low_stock' | undefined,
   });
 
-  res.status(200).json(result);
+  res.json(req.user?.role === 'employee' ? { ...result, items: result.items.map(operationalProduct) } : result);
 });
 
 export const createProduct = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
   const product = await productsService.createProduct(businessId, req.body);
-  res.status(201).json(product);
+  res.status(201).json(req.user?.role === 'employee' ? operationalProduct(product) : product);
 });
 
 export const allocateProductBarcode = asyncHandler(async (req: Request, res: Response) => {
@@ -41,7 +49,7 @@ export const allocateProductBarcode = asyncHandler(async (req: Request, res: Res
 export const updateProduct = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
   const product = await productsService.updateProduct(businessId, req.params.id, req.body);
-  res.status(200).json(product);
+  res.status(200).json(req.user?.role === 'employee' ? operationalProduct(product) : product);
 });
 
 export const previewProductPriceUpdate = asyncHandler(async (req: Request, res: Response) => {

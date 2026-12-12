@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { sessionsRoutes } from './routes/sessions.routes';
 import cors from 'cors';
 import { exportsRoutes } from './routes/exports.routes';
 import express from 'express';
@@ -72,7 +73,7 @@ app.get('/health', (_req, res) => {
 });
 
 app.use('/dsi-history', requireDatabase, dsiHistoryRoutes);
-app.use('/auth', requireDatabase, authRoutes);
+app.use('/auth', requireDatabase, authRoutes, sessionsRoutes);
 app.use('/products', requireDatabase, productsRoutes);
 app.use('/sales', requireDatabase, salesRoutes);
 app.use('/purchases', requireDatabase, purchasesRoutes);

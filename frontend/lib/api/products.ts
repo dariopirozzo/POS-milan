@@ -1,3 +1,4 @@
+import { getStoredAuthSession } from "@/lib/auth/session";
 import { ApiError, apiRequest } from "@/lib/api/client";
 import type { Product, VatTreatment } from "@/lib/api/types";
 import { cacheProductsLocally, getCachedProducts } from "@/lib/offline/sales-queue";
@@ -96,7 +97,7 @@ function toBackendProductPayload(payload: Partial<CreateProductInput>) {
     alternateBarcodes: payload.alternateBarcodes?.map((code) => code.trim()).filter(Boolean),
     category: payload.category,
     cost: payload.cost,
-    profitPercentage: payload.profitPercentage,
+    profitPercentage: getStoredAuthSession()?.user.role === "admin" ? payload.profitPercentage : undefined,
     price: payload.price,
     stock: payload.stock,
     supplier: payload.supplier?.trim(),

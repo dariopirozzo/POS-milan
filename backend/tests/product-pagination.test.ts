@@ -5,7 +5,7 @@ import express from 'express';
 import mongoose, { Types } from 'mongoose';
 import { productsRoutes } from '../src/routes/products.routes';
 import { errorHandler } from '../src/middlewares/error.middleware';
-import { generateToken } from '../src/utils/jwt';
+import { accountToken } from './helpers/auth';
 
 test('paginación y búsqueda de productos mantienen filtros y aislamiento', async (t) => {
   const previousSecret = process.env.JWT_SECRET;
@@ -43,7 +43,7 @@ test('paginación y búsqueda de productos mantienen filtros y aislamiento', asy
   t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const token = generateToken({ businessId: String(businessId), userId: String(new Types.ObjectId()), role: 'admin', email: 'test@example.test' });
+  const token = await accountToken(businessId);
   async function get(query: string) {
     const response = await fetch(`http://127.0.0.1:${address.port}/products?${query}`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.status, 200);

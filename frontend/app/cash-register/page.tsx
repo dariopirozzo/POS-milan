@@ -1,6 +1,8 @@
 "use client";
 
 
+import { EmployeeCash } from "@/components/cash-register/employee-cash";
+import { useRole } from "@/lib/auth/access";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -84,6 +86,10 @@ function formatApiError(error: unknown, fallback: string) {
 }
 
 export default function CashRegisterPage() {
+  return useRole() === "admin" ? <AdminCashRegisterPage /> : <EmployeeCash />;
+}
+
+function AdminCashRegisterPage() {
   const { data, isLoading, isError, error: overviewError } = useCashRegisterOverview();
   const closeCash = useCloseCashRegister();
   const deleteClosure = useDeleteCashRegisterClosure();

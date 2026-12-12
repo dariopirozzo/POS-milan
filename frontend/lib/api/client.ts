@@ -141,7 +141,7 @@ async function apiRequestInternal<T>(
         }
       }
 
-      if (options.auth !== false && response.status === 401) {
+      if (authSession?.token && response.status === 401 && getStoredAuthSession()?.token === authSession.token) {
         handleExpiredSession();
       }
 

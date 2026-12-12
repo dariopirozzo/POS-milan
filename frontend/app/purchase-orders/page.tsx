@@ -5,6 +5,7 @@ import { ClipboardList, FileSpreadsheet, Trash2, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { useRole } from "@/lib/auth/access";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { createPurchaseOrder, deletePurchaseOrder, getPurchaseOrders } from "@/l
 const dateFormatter = new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Argentina/Buenos_Aires" });
 
 export default function PurchaseOrdersPage() {
+  const canDelete = useRole() === "admin";
   const router = useRouter();
   const queryClient = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -103,7 +105,7 @@ export default function PurchaseOrdersPage() {
                       <TableCell className="whitespace-nowrap text-sm">{dateFormatter.format(new Date(order.updatedAt))}</TableCell>
                       <TableCell className="space-x-2 whitespace-nowrap text-right">
                         <Button size="sm" variant="outline" onClick={() => router.push(`/purchase-orders/${order.id}`)}>Abrir</Button>
-                        <Button
+                        {canDelete && <Button
                           size="sm"
                           variant="outline"
                           aria-label={`Eliminar el pedido ${order.fileName}`}
@@ -113,7 +115,7 @@ export default function PurchaseOrdersPage() {
                           }}
                         >
                           <Trash2 className="h-4 w-4" />
-                        </Button>
+                        </Button>}
                       </TableCell>
                     </TableRow>
                   ))}

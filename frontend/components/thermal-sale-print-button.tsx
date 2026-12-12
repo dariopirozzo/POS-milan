@@ -7,13 +7,14 @@ import { Button } from "@/components/ui/button";
 import { buildSaleReceiptThermalRaster } from "@/lib/printing/sale-receipt";
 import { sendThermalRaster } from "@/lib/printing/thermal-printer";
 
-type Props = {
-  sale: Parameters<typeof buildSaleReceiptThermalRaster>[0];
+type PrintableSale = Parameters<typeof buildSaleReceiptThermalRaster>[0];
+
+type Props = ({ sale: PrintableSale; loadSale?: never } | { sale?: never; loadSale: () => Promise<PrintableSale> }) & {
   creditNote?: Parameters<typeof buildSaleReceiptThermalRaster>[1];
   className?: string;
 };
 
-export function ThermalSalePrintButton({ sale, creditNote, className }: Props) {
+export function ThermalSalePrintButton({ sale, loadSale, creditNote, className }: Props) {
   const printingRef = useRef(false);
   const [printing, setPrinting] = useState(false);
 
@@ -22,7 +23,7 @@ export function ThermalSalePrintButton({ sale, creditNote, className }: Props) {
     printingRef.current = true;
     setPrinting(true);
     try {
-      const raster = await buildSaleReceiptThermalRaster(sale, creditNote);
+      const raster = await buildSaleReceiptThermalRaster(loadSale ? await loadSale() : sale, creditNote);
       await sendThermalRaster(raster);
       toast.success(creditNote ? "Nota de crédito enviada a la impresora térmica" : "Ticket enviado a la impresora térmica");
     } catch (error) {

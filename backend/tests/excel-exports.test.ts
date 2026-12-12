@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import { app } from '../src/app';
 import { buildExcel } from '../src/services/exports/xlsx';
 import { openWorkbook } from '../src/services/purchase-orders/xlsx';
-import { generateToken } from '../src/utils/jwt';
+import { accountToken } from './helpers/auth';
 
 test('Excel conserva códigos, números y texto literal con encabezados y filtros', async () => {
   const buffer = await buildExcel([
@@ -91,12 +91,7 @@ test('Exportaciones autenticadas incluyen todas las ventas y cajas DSI del perí
       Usuario: 'Operador',
     })),
   );
-  const token = generateToken({
-    businessId: String(businessId),
-    userId: String(new Types.ObjectId()),
-    role: 'admin',
-    email: 'test@example.test',
-  });
+  const token = await accountToken(businessId);
   const base = `http://127.0.0.1:${address.port}/exports`;
   const headers = {
     Authorization: `Bearer ${token}`,

@@ -7,7 +7,7 @@ import { ProductsService } from '../src/services/products.service';
 import { createCategory, updateCategory } from '../src/services/categories.service';
 import { Product } from '../src/models/Product';
 import { app } from '../src/app';
-import { generateToken } from '../src/utils/jwt';
+import { accountToken } from './helpers/auth';
 import { AppError } from '../src/utils/appError';
 
 test('categorías DSI: alta, edición, rechazo de defaults y aislamiento por negocio', async (t) => {
@@ -69,7 +69,7 @@ test('categorías DSI: alta, edición, rechazo de defaults y aislamiento por neg
   try {
     const address = server.address();
     if (!address || typeof address === 'string') throw Error('Servidor no disponible');
-    const token = generateToken({ businessId, userId: String(new Types.ObjectId()), role: 'admin', email: 'test@example.test' });
+    const token = await accountToken(businessId);
     const request = (path: string, method: string, body?: unknown) => fetch(`http://127.0.0.1:${address.port}/products/categories${path}`, {
       method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),

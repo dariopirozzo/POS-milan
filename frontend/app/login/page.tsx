@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, LockKeyhole, Mail, UserRound } from "lucide-react";
+import { ArrowRight, LockKeyhole, UserRound } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -17,25 +16,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { MilanWordmark } from "@/components/layout/milan-wordmark";
-import { getBootstrapStatus, login, registerInitialUser } from "@/lib/api";
-import { getStoredAuthSession, setStoredAuthSession } from "@/lib/auth/session";
+import { ApiError } from "@/lib/api/client";
+import { getLoginStatus, login } from "@/lib/api";
+import { clearStoredAuthSession, getStoredAuthSession, setStoredAuthSession } from "@/lib/auth/session";
 
 export default function LoginPage() {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [accessNotice, setAccessNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [requiresSetup, setRequiresSetup] = useState(false);
-  const [isCheckingSetup, setIsCheckingSetup] = useState(true);
+  const [status, setStatus] = useState<"loading" | "available" | "empty" | "error">("loading");
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = useMemo(() => searchParams.get("next") || "/dashboard", [searchParams]);
-
-  useEffect(() => {
-    if (getStoredAuthSession()?.token) {
-      router.replace(nextPath);
-    }
-  }, [nextPath, router]);
 
   useEffect(() => {
     const reason = searchParams.get("reason");
@@ -50,57 +43,48 @@ export default function LoginPage() {
   useEffect(() => {
     let isMounted = true;
 
-    const loadBootstrapStatus = async () => {
-      try {
-        const status = await getBootstrapStatus();
-
-        if (isMounted) {
-          setRequiresSetup(status.requiresSetup);
-        }
-      } catch (error) {
-        if (isMounted) {
-          const message =
-            error instanceof Error ? error.message : "No se pudo verificar la configuración inicial";
-          toast.error(message);
-        }
-      } finally {
-        if (isMounted) {
-          setIsCheckingSetup(false);
-        }
+    getLoginStatus().then(({ available }) => {
+      if (!isMounted) return;
+      if (!available) {
+        clearStoredAuthSession();
+        setStatus("empty");
+      } else if (getStoredAuthSession()?.token) {
+        router.replace(getStoredAuthSession()?.user.role === "employee" ? "/pos" : nextPath);
+      } else {
+        setStatus("available");
       }
-    };
-
-    void loadBootstrapStatus();
+    }).catch(() => {
+      if (isMounted) setStatus("error");
+    });
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [nextPath, router]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!email || !password || (requiresSetup && !name.trim())) {
-      toast.error(
-        requiresSetup
-          ? "Nombre, email y contraseña son obligatorios"
-          : "Email y contraseña son obligatorios",
-      );
+    if (!identifier.trim() || !password) {
+      toast.error("Usuario y contraseña son obligatorios");
       return;
     }
 
+    setAccessNotice("");
     setIsSubmitting(true);
 
     try {
-      const session = requiresSetup
-        ? await registerInitialUser({ name: name.trim(), email, password })
-        : await login({ email, password });
-
+      const session = await login({ identifier: identifier.trim(), password });
       setStoredAuthSession(session);
 
-      toast.success(requiresSetup ? "Cuenta inicial creada" : "Bienvenido nuevamente");
-      router.replace(nextPath);
+      toast.success("Bienvenido nuevamente");
+      router.replace(session.user.role === "employee" ? "/pos" : nextPath);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        setPassword("");
+        setAccessNotice(error.message);
+        return;
+      }
       const message = error instanceof Error ? error.message : "No se pudo iniciar sesión";
       toast.error(message);
     } finally {
@@ -116,93 +100,78 @@ export default function LoginPage() {
             <div className="mb-3 flex w-full max-w-[205px] justify-center rounded-2xl bg-[var(--cream)] px-5 py-3 shadow-sm">
               <MilanWordmark className="h-auto w-full" />
             </div>
-            <CardDescription>
-              {isCheckingSetup
-                ? "Verificando estado"
-                : requiresSetup
-                  ? "Configuración inicial"
-                  : "Acceso"}
-            </CardDescription>
             <CardTitle className="text-3xl text-[var(--foreground)]">
-              {requiresSetup ? "Creá la cuenta administradora" : "Ingresá a Milan"}
+              {status === "available" && "Ingresá a Milan"}
+              {status === "empty" && "Por favor, ponerse en contacto con el administrador."}
+              {status === "loading" && "Verificando acceso…"}
+              {status === "error" && "No se pudo verificar el acceso"}
             </CardTitle>
           </CardHeader>
-          <CardContent className="px-4 sm:px-6">
-            <form className="space-y-4" onSubmit={handleSubmit}>
-              {requiresSetup ? (
+          {status === "error" && (
+            <CardContent className="text-center">
+              <Button onClick={() => window.location.reload()}>Reintentar</Button>
+            </CardContent>
+          )}
+          {status === "available" && (
+            <CardContent className="px-4 sm:px-6">
+              <form className="space-y-4" onSubmit={handleSubmit} onChange={() => setAccessNotice("")}>
                 <div className="space-y-2">
-                  <Label htmlFor="name">
-                    Nombre
+                  <Label htmlFor="identifier">
+                    Usuario o correo electrónico
                   </Label>
                   <div className="relative">
                     <UserRound className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
                     <Input
-                      id="name"
+                      id="identifier"
+                      type="text"
                       className="pl-11"
-                      autoComplete="name"
-                      placeholder="Tu nombre"
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder="Tu usuario"
+                      value={identifier}
+                      onChange={(event) => setIdentifier(event.target.value)}
                     />
                   </div>
                 </div>
-              ) : null}
 
-              <div className="space-y-2">
-                <Label htmlFor="email">
-                  Correo electrónico
-                </Label>
-                <div className="relative">
-                  <Mail className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
-                  <Input
-                    id="email"
-                    type="email"
-                    className="pl-11"
-                    autoComplete="email"
-                    placeholder="vos@negocio.com"
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                  />
+                <div className="space-y-2">
+                  <Label htmlFor="password">
+                    Contraseña
+                  </Label>
+                  <div className="relative">
+                    <LockKeyhole className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
+                    <Input
+                      id="password"
+                      type="password"
+                      className="pl-11"
+                      autoComplete="current-password"
+                      placeholder="••••••••"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="password">
-                  Contraseña
-                </Label>
-                <div className="relative">
-                  <LockKeyhole className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
-                  <Input
-                    id="password"
-                    type="password"
-                    className="pl-11"
-                    autoComplete={requiresSetup ? "new-password" : "current-password"}
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                  />
-                </div>
-              </div>
+                {accessNotice && (
+                  <div role="alert" className="flex items-start gap-3 rounded-xl border border-[#ecd2cf] bg-[#fff4f2] p-3 text-sm text-[var(--danger)]">
+                    <LockKeyhole aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    <p>{accessNotice}</p>
+                  </div>
+                )}
 
-              <Button
-                type="submit"
-                className="w-full"
-                disabled={isSubmitting || isCheckingSetup}
-              >
-                {isSubmitting || isCheckingSetup ? <Spinner size="sm" /> : null}
-                {isCheckingSetup
-                  ? "Verificando..."
-                  : isSubmitting
-                    ? requiresSetup
-                      ? "Creando cuenta..."
-                      : "Conectando..."
-                    : requiresSetup
-                      ? "Crear cuenta inicial"
-                      : "Ingresar"}
-                {!isSubmitting && !isCheckingSetup ? <ArrowRight className="h-4 w-4" /> : null}
-              </Button>
-            </form>
-          </CardContent>
+                <Button
+                  type="submit"
+                  className="w-full"
+                  disabled={isSubmitting}
+                >
+                  {isSubmitting ? <Spinner size="sm" /> : null}
+                  {isSubmitting ? "Conectando..." : "Ingresar"}
+                  {!isSubmitting ? <ArrowRight className="h-4 w-4" /> : null}
+                </Button>
+              </form>
+            </CardContent>
+          )}
         </div>
       </Card>
     </main>

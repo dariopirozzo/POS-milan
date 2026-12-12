@@ -8,6 +8,7 @@ type BackendAuthUser = {
   _id?: string;
   name?: string;
   email?: string;
+  username?: string;
   role?: "admin" | "employee";
   businessId?: string;
   createdAt?: string;
@@ -73,7 +74,8 @@ export function normalizeAuthUser(user: BackendAuthUser): AuthUser {
     id: user.id ?? user._id ?? "",
     name: user.name ?? "",
     email: user.email ?? "",
-    role: user.role ?? "admin",
+    username: user.username,
+    role: user.role === "admin" ? "admin" : "employee",
     businessId: user.businessId ?? "",
     createdAt: user.createdAt ?? new Date().toISOString(),
   };
@@ -138,7 +140,10 @@ export function subscribeToAuthSession(callback: () => void) {
 
   window.addEventListener(AUTH_SESSION_EVENT, callback);
 
+  const onStorage = (event: StorageEvent) => { if (event.key === AUTH_STORAGE_KEY || event.key === null) callback(); };
+  window.addEventListener("storage", onStorage);
   return () => {
+    window.removeEventListener("storage", onStorage);
     window.removeEventListener(AUTH_SESSION_EVENT, callback);
   };
 }

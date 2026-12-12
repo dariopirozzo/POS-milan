@@ -1,5 +1,6 @@
 "use client";
 
+import { useRole } from "@/lib/auth/access";
 import { matchesBarcode } from "@/lib/api/products";
 
 import Link from "next/link";
@@ -58,6 +59,7 @@ function categoryLabel(category?: string) {
   }
 
 export default function ProductsPage() {
+  const admin = useRole() === "admin";
   const { data: categories = [] } = useProductCategories();
   const { data: products, isLoading, isError } = useProducts();
   const createProduct = useCreateProduct();
@@ -253,7 +255,7 @@ export default function ProductsPage() {
       headerBadgeTooltip="Cantidad total de productos disponibles en el catálogo, sin considerar los filtros de la lista."
     >
       <div className="space-y-4">
-        {stockTab === "in_stock" && (
+        {admin && stockTab === "in_stock" && (
           <Card className="overflow-hidden border-[rgba(48,89,75,0.32)] bg-[linear-gradient(120deg,var(--eucalyptus-soft),white_58%,var(--cream-soft))]">
             <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5">
               <div>
@@ -287,9 +289,9 @@ export default function ProductsPage() {
                       {pageLoading ? "Buscando productos..." : pageData ? `${pageData.total} resultados` : "Resultados no disponibles"}
                     </span>
                     <Button asChild className="bg-[#6552ad] hover:bg-[#554498]"><Link href="/products/new"><PackagePlus className="h-4 w-4" />Agregar producto</Link></Button>
-                    <Button type="button" variant="outline" disabled={!products?.length} onClick={() => setPriceUpdateOpen(true)}>
+                    {admin && <Button type="button" variant="outline" disabled={!products?.length} onClick={() => setPriceUpdateOpen(true)}>
                       <Percent className="h-4 w-4" /> Actualizar precios
-                    </Button>
+                    </Button>}
                   </div>
                 </div>
               </CardHeader>

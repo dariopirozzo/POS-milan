@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { LoginSession } from '../src/models/LoginSession';
+import { User } from '../src/models/User';
 import test from 'node:test';
 import express from 'express';
 import { productsRoutes } from '../src/routes/products.routes';
@@ -13,6 +15,8 @@ test('crear y editar productos conserva más de 20 EAN alternativos', async (t) 
     if (previousSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = previousSecret;
   });
+  t.mock.method(LoginSession, 'findOne', () => ({ select: () => ({ lean: async () => ({ accessVersion: 0 }) }) }));
+  t.mock.method(User, 'findOne', () => ({ select: () => ({ lean: async () => ({ role: 'admin' }) }) }));
   const codes = Array.from({ length: 52 }, (_, index) => String(7798184680000 + index));
   const create = t.mock.method(productsService, 'createProduct', async (_business: string, input: unknown) => input);
   const update = t.mock.method(productsService, 'updateProduct', async (_business: string, _id: string, input: unknown) => input);
@@ -25,7 +29,7 @@ test('crear y editar productos conserva más de 20 EAN alternativos', async (t) 
   t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const token = generateToken({ userId: 'user', businessId: 'business', role: 'admin', email: 'test@example.com' });
+  const token = generateToken({ sid: 'test', userId: 'user', businessId: 'business', role: 'admin', email: 'test@example.com' });
   const payload = { name: 'Saphirus', barcode: '10425', alternateBarcodes: codes, price: 10, cost: 5, stock: 909, minimumStock: 0 };
   for (const [method, path, status] of [
     ['POST', '/products', 201],

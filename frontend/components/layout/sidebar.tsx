@@ -1,5 +1,6 @@
 "use client";
 
+import { employeePage, useRole } from "@/lib/auth/access";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ChevronRight, X } from "lucide-react";
@@ -15,6 +16,7 @@ type SidebarProps = {
 };
 
 export function Sidebar({ mobile = false }: SidebarProps) {
+  const admin = useRole() === "admin";
   const pathname = usePathname();
   const { setMobileSidebarOpen } = useStore();
   const activeItem = NAV_ITEMS
@@ -42,14 +44,14 @@ export function Sidebar({ mobile = false }: SidebarProps) {
       ) : null}
 
       <div className={cn("mb-5 border-b border-[var(--border)] px-3 pb-3 pt-2", mobile && "pt-1")}>
-        <Link href="/dashboard" onClick={() => setMobileSidebarOpen(false)} className="flex justify-center rounded-xl px-5 py-4 hover:bg-[var(--background)]">
+        <Link href={admin ? "/dashboard" : "/pos"} onClick={() => setMobileSidebarOpen(false)} className="flex justify-center rounded-xl px-5 py-4 hover:bg-[var(--background)]">
           <MilanWordmark className="h-auto w-32" />
         </Link>
       </div>
 
       <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">Menú principal</p>
       <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain" aria-label="Navegación principal">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter(item => admin || employeePage(item.href)).map((item) => {
           const Icon = item.icon;
           const isActive = activeItem?.href === item.href;
 

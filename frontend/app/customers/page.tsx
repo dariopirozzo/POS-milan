@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useRole } from "@/lib/auth/access";
+import { getSaleForReprint } from "@/lib/api/sales";
 import { CustomerAccount } from "@/components/customer-account";
 import { ExistingSaleInvoiceDialog, InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
 import { SaleCreditNoteButton } from "@/components/sale-credit-note";
@@ -280,7 +282,31 @@ function getErrorMessage(error: unknown, fallback: string) {
   return error instanceof ApiError || error instanceof Error ? error.message : fallback;
 }
 
+type MonthlySale = {
+  id: string;
+  customerId: string;
+  customerName: string;
+  createdAt: string;
+  ticketNumber: number | null;
+  total?: number;
+  paid?: number;
+  balance: number;
+  invoiceType: "consumer_final" | "fiscal_ticket";
+  voucherType: number | null;
+  voucherNumber: number | null;
+};
+
+type PendingCustomerInvoice = {
+  id: string;
+  createdAt: string;
+  status: string;
+  customer?: { id: string; name: string } | null;
+  total?: number;
+  billingError?: string | null;
+};
+
 export default function CustomersPage() {
+  const admin = useRole() === "admin";
   const customersQuery = useCustomers("", true);
   const [customerToDeactivate, setCustomerToDeactivate] = useState<Customer | null>(null);
   const [accountCustomer, setAccountCustomer] = useState<Customer | null>(null);
@@ -293,7 +319,7 @@ export default function CustomersPage() {
   const deactivateCustomer = useDeactivateCustomer();
   const createSale = useCreateSale();
   const retrySaleBilling = useRetrySaleBilling();
-  const salesQuery = useSales(100);
+  const salesQuery = useSales(100, admin);
 
   const [search, setSearch] = useState("");
   const [salesFilter, setSalesFilter] = useState<SalesFilter>("all");
@@ -326,21 +352,9 @@ export default function CustomersPage() {
     units: number;
     from: string;
     to: string;
-    sales: Array<{
-      id: string;
-      customerId: string;
-      customerName: string;
-      createdAt: string;
-      ticketNumber: number | null;
-      total: number;
-      paid: number;
-      balance: number;
-      billingStatus: "not_applicable" | "pending" | "billed";
-      invoiceType: "consumer_final" | "fiscal_ticket";
-      voucherType: number | null;
-      voucherNumber: number | null;
-    }>;
+    sales: MonthlySale[];
   }>({
+    enabled: admin,
     queryKey: ["customers", "commission", commissionFrom, commissionTo],
     queryFn: () => apiRequest(
       `/customers/commission?${new URLSearchParams({
@@ -349,7 +363,15 @@ export default function CustomersPage() {
       })}`,
     ),
   });
-  const pendingCustomerInvoices = useMemo(
+  const operationalSalesQuery = useQuery({
+    enabled: !admin && customersTab !== "customers",
+    queryKey: ["customers", "operational-sales"],
+    queryFn: ({ signal }) => apiRequest<{ from: string; to: string; sales: MonthlySale[]; pending: PendingCustomerInvoice[] }>(
+      "/customers/operational-sales", { signal },
+    ),
+  });
+  const monthlySalesQuery = admin ? commissionQuery : operationalSalesQuery;
+  const adminPendingInvoices = useMemo(
     () =>
       (salesQuery.data ?? []).filter(
         (sale) =>
@@ -360,6 +382,7 @@ export default function CustomersPage() {
     [salesQuery.data],
   );
 
+  const pendingCustomerInvoices: PendingCustomerInvoice[] = admin ? adminPendingInvoices : operationalSalesQuery.data?.pending ?? [];
   const stats = useMemo(
     () => ({
       total: customers.length,
@@ -519,7 +542,7 @@ export default function CustomersPage() {
       const sale = await retrySaleBilling.mutateAsync(saleId);
 
       if (sale.status === "completed" && sale.billingStatus === "billed") {
-        await downloadSaleReceiptPdf(sale);
+        await downloadSaleReceiptPdf(admin ? sale : await getSaleForReprint(sale.id));
         toast.success("Factura autorizada. Venta confirmada y stock descontado.");
       } else {
         toast.warning(sale.billingError ?? "La factura sigue pendiente de ARCA.");
@@ -621,7 +644,8 @@ export default function CustomersPage() {
         }
         try {
           const { pdf, fileName } = buildDeliveryNotePdf(result.sale);
-          setDeliveryPreview({ url: URL.createObjectURL(pdf.output("blob")), fileName });
+          if (admin) setDeliveryPreview({ url: URL.createObjectURL(pdf.output("blob")), fileName });
+          else pdf.save(fileName);
           toast.success(onAccount
             ? `Venta a cuenta registrada. Saldo pendiente: ${formatCurrency(cartTotal - paidNow)}.`
             : "Venta registrada.");
@@ -646,7 +670,7 @@ export default function CustomersPage() {
       headerBadgeTooltip="Cantidad total de clientes registrados en la base, sin considerar los filtros aplicados al listado."
     >
       <div className="space-y-5">
-        <Card className="overflow-hidden border-[rgba(48,89,75,0.32)] bg-[linear-gradient(120deg,var(--eucalyptus-soft),white_58%,var(--cream-soft))]">
+        {admin && <Card className="overflow-hidden border-[rgba(48,89,75,0.32)] bg-[linear-gradient(120deg,var(--eucalyptus-soft),white_58%,var(--cream-soft))]">
           <CardContent className="p-4 sm:p-5">
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
               <div className="flex min-w-0 items-start gap-3">
@@ -703,7 +727,7 @@ export default function CustomersPage() {
               </div>
             </div>
           </CardContent>
-        </Card>
+        </Card>}
 
         <div className="flex w-fit rounded-2xl border bg-white p-1 shadow-[var(--shadow-sm)]">
           <button
@@ -727,7 +751,7 @@ export default function CustomersPage() {
             onClick={() => setCustomersTab("pending-invoices")}
           >
             Facturas pendientes
-            {pendingCustomerInvoices.length > 0 && (
+            {admin && pendingCustomerInvoices.length > 0 && (
               <span className="ml-2 rounded-full bg-white/70 px-2 py-0.5 text-xs">{pendingCustomerInvoices.length}</span>
             )}
           </button>
@@ -741,18 +765,20 @@ export default function CustomersPage() {
                   <CardDescription>Puesto de venta 012</CardDescription>
                   <CardTitle>Ventas a clientes</CardTitle>
                   <p className="mt-1 text-sm text-[var(--muted)]">
-                    {commissionQuery.data
-                      ? `${new Date(`${commissionQuery.data.from}T12:00:00-03:00`).toLocaleDateString("es-AR")} al ${new Date(`${commissionQuery.data.to}T12:00:00-03:00`).toLocaleDateString("es-AR")}`
+                    {monthlySalesQuery.data
+                      ? `${new Date(`${monthlySalesQuery.data.from}T12:00:00-03:00`).toLocaleDateString("es-AR")} al ${new Date(`${monthlySalesQuery.data.to}T12:00:00-03:00`).toLocaleDateString("es-AR")}`
                       : "Cargando período…"}
                   </p>
                 </div>
-                <Badge variant="outline">{commissionQuery.data?.salesCount ?? 0} ventas</Badge>
+                {admin && <Badge variant="outline">{commissionQuery.data?.salesCount ?? 0} ventas</Badge>}
               </div>
             </CardHeader>
             <CardContent>
-              {commissionQuery.isPending ? (
+              {monthlySalesQuery.isPending ? (
                 <div className="space-y-2"><Skeleton className="h-14" /><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
-              ) : !commissionQuery.data?.sales.length ? (
+              ) : monthlySalesQuery.isError ? (
+                <Button variant="outline" onClick={() => monthlySalesQuery.refetch()}>Reintentar consulta</Button>
+              ) : !monthlySalesQuery.data?.sales.length ? (
                 <div className="rounded-2xl border border-dashed p-10 text-center">
                   <p className="font-semibold">No hay ventas a clientes en este período.</p>
                   <p className="mt-2 text-sm text-[var(--muted)]">Las nuevas ventas creadas desde Clientes aparecerán acá.</p>
@@ -765,14 +791,14 @@ export default function CustomersPage() {
                         <TableHead>Fecha</TableHead>
                         <TableHead>Cliente</TableHead>
                         <TableHead>Venta / comprobante</TableHead>
-                        <TableHead className="text-right">Total</TableHead>
-                        <TableHead className="text-right">Cobrado</TableHead>
+                        {admin && <><TableHead className="text-right">Total</TableHead>
+                        <TableHead className="text-right">Cobrado</TableHead></>}
                         <TableHead className="text-right">Saldo</TableHead>
                         <TableHead className="text-right">Cuenta</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {commissionQuery.data.sales.map(sale => {
+                      {monthlySalesQuery.data.sales.map(sale => {
                         const customer = customers.find(item => item.id === sale.customerId);
                         const document = sale.voucherType && sale.voucherNumber
                           ? `Factura ${sale.voucherType === 1 ? "A" : sale.voucherType === 6 ? "B" : sale.voucherType === 11 ? "C" : sale.voucherType} ${String(sale.voucherNumber).padStart(8, "0")}`
@@ -792,8 +818,8 @@ export default function CustomersPage() {
                               <div>Venta #{sale.ticketNumber ?? sale.id.slice(-6)}</div>
                               <div className="mt-1 text-xs text-[var(--muted)]">{document}</div>
                             </TableCell>
-                            <TableCell className="text-right font-semibold">{formatCurrency(sale.total)}</TableCell>
-                            <TableCell className="text-right">{formatCurrency(sale.paid)}</TableCell>
+                            {admin && <><TableCell className="text-right font-semibold">{formatCurrency(sale.total ?? 0)}</TableCell>
+                            <TableCell className="text-right">{formatCurrency(sale.paid ?? 0)}</TableCell></>}
                             <TableCell className="text-right">
                               <Badge variant={sale.balance > 0 ? "destructive" : "success"} className="tabular-nums">
                                 {formatCurrency(sale.balance)}
@@ -801,7 +827,7 @@ export default function CustomersPage() {
                             </TableCell>
                             <TableCell className="text-right">
                               <div className="flex justify-end gap-2">
-                                {sale.voucherNumber && [1, 6, 11, 51].includes(sale.voucherType ?? 0) ? (
+                                {admin && sale.voucherNumber && [1, 6, 11, 51].includes(sale.voucherType ?? 0) ? (
                                   <SaleCreditNoteButton saleId={sale.id} />
                                 ) : null}
                                 <Button size="sm" variant="outline" disabled={!customer} onClick={() => customer && setAccountCustomer(customer)}>
@@ -831,11 +857,13 @@ export default function CustomersPage() {
                     Ventas de Clientes que todavía no tienen un comprobante autorizado por ARCA.
                   </p>
                 </div>
-                <Badge variant="warning" tooltip="Facturas que todavía no fueron autorizadas por ARCA y requieren revisión o reintento.">{pendingCustomerInvoices.length} pendientes</Badge>
+                {admin && <Badge variant="warning">{pendingCustomerInvoices.length} pendientes</Badge>}
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              {!pendingCustomerInvoices.length ? (
+              {!admin && operationalSalesQuery.isPending ? <p>Cargando facturas…</p> : !admin && operationalSalesQuery.isError ? (
+                <Button variant="outline" onClick={() => operationalSalesQuery.refetch()}>Reintentar consulta</Button>
+              ) : !pendingCustomerInvoices.length ? (
                 <div className="rounded-2xl border border-dashed border-[rgba(255,179,0,0.35)] bg-white/70 p-10 text-center">
                   <p className="font-semibold">No hay facturas pendientes.</p>
                   <p className="mt-2 text-sm text-[var(--muted)]">Todas las facturas de Clientes autorizadas están al día.</p>
@@ -855,7 +883,7 @@ export default function CustomersPage() {
                         <span className="font-semibold text-[var(--foreground)]">
                           {sale.customer?.name ?? "Cliente"}
                         </span>
-                        <Badge variant="outline" tooltip="Importe total de la venta cuya facturación está pendiente.">{formatCurrency(sale.total)}</Badge>
+                        {admin && <Badge variant="outline">{formatCurrency(sale.total ?? 0)}</Badge>}
                         <span className="text-xs text-[var(--muted)]">
                           {new Date(sale.createdAt).toLocaleString("es-AR", {
                             day: "2-digit",
@@ -875,7 +903,7 @@ export default function CustomersPage() {
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2 lg:justify-end">
-                      {customer ? (
+                      {admin && customer ? (
                         <Button
                           variant="outline"
                           size="sm"
@@ -890,7 +918,7 @@ export default function CustomersPage() {
                         size="sm"
                         className="gap-2"
                         onClick={() => {
-                          if (isFiscalRecipientRejection(sale.billingError)) setInvoiceSaleId(sale.id);
+                          if (!admin || isFiscalRecipientRejection(sale.billingError)) setInvoiceSaleId(sale.id);
                           else void handleRetryPendingInvoice(sale.id);
                         }}
                         disabled={retrySaleBilling.isPending}
@@ -922,12 +950,12 @@ export default function CustomersPage() {
                     <p className="mt-1 text-xs text-[var(--muted)]">{filteredCustomers.length} de {stats.total} resultados</p>
                   </div>
                 </div>
-                <Button className="gap-2 bg-[var(--success)] hover:bg-[#325544]" onClick={openCreateCustomerModal}>
+                {admin && <Button className="gap-2 bg-[var(--success)] hover:bg-[#325544]" onClick={openCreateCustomerModal}>
                   <UserPlus className="h-4 w-4" />
                   Agregar cliente
-                </Button>
+                </Button>}
               </div>
-              <div className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.45fr)]">
+              <div className={admin ? "grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.45fr)]" : "grid min-w-0 gap-2"}>
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
                   <Input
@@ -937,7 +965,7 @@ export default function CustomersPage() {
                     className="pl-11"
                   />
                 </div>
-                <Select
+                {admin && <Select
                   aria-label="Filtro de ventas"
                   value={salesFilter}
                   onChange={(event) => setSalesFilter(event.target.value as SalesFilter)}
@@ -945,7 +973,7 @@ export default function CustomersPage() {
                   <option value="all">Todas las ventas</option>
                   <option value="with_sales">Con ventas</option>
                   <option value="without_sales">Sin ventas</option>
-                </Select>
+                </Select>}
               </div>
             </div>
           </CardHeader>
@@ -973,12 +1001,12 @@ export default function CustomersPage() {
                     <p className="mt-1 break-all text-sm text-[var(--secondary)]">{customer.email || "Sin email"}</p>
 
                     <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-                      <div className="rounded-xl bg-[var(--background)] p-2.5 text-center">
+                      {admin && <div className="rounded-xl bg-[var(--background)] p-2.5 text-center">
                         <p className="text-xs text-[var(--muted)]">Ventas</p>
                         <p className="mt-0.5 font-semibold">{customer.purchasesCount}</p>
-                      </div>
+                      </div>}
                       <div className="rounded-xl bg-[var(--background)] p-2.5 text-center">
-                        <p className="text-xs text-[var(--muted)]">Saldo Milan</p>
+                        <p className="text-xs text-[var(--muted)]">Saldo pendiente</p>
                         <Badge variant={customer.outstandingBalance > 0 ? "destructive" : "success"} className="mt-0.5 tabular-nums">
                           {formatCurrency(customer.outstandingBalance)}
                         </Badge>
@@ -996,6 +1024,7 @@ export default function CustomersPage() {
                         Nueva venta
                       </Button>
                       <Button variant="outline" onClick={() => setAccountCustomer(customer)}>Ver cuenta</Button>
+                      {admin && <>
                       <Button
                         variant="outline"
                         aria-label={`Editar ${customer.name}`}
@@ -1013,6 +1042,7 @@ export default function CustomersPage() {
                         <Trash2 className="h-4 w-4" />
                         Dar de baja
                       </Button>
+                      </>}
                     </div>
                   </article>
                 ))
@@ -1031,7 +1061,7 @@ export default function CustomersPage() {
                     <TableRow>
                       <TableHead className="w-[25%]">Nombre</TableHead>
                       <TableHead className="w-[16%]">Email</TableHead>
-                      <TableHead className="w-[14%] text-center">Cantidad de ventas</TableHead>
+                      {admin && <TableHead className="w-[14%] text-center">Cantidad de ventas</TableHead>}
                       <TableHead className="w-[15%] text-center">Saldo pendiente</TableHead>
                       <TableHead className="w-[14%] text-center">Crear venta</TableHead>
                       <TableHead className="w-[16%] text-right">Acciones</TableHead>
@@ -1041,7 +1071,7 @@ export default function CustomersPage() {
                     {customersQuery.isLoading ? (
                       Array.from({ length: 6 }).map((_, index) => (
                         <TableRow key={index}>
-                          <TableCell colSpan={6}>
+                          <TableCell colSpan={admin ? 6 : 5}>
                             <Skeleton className="h-12" />
                           </TableCell>
                         </TableRow>
@@ -1075,9 +1105,9 @@ export default function CustomersPage() {
                               {customer.email || "Sin email"}
                             </span>
                           </TableCell>
-                          <TableCell className="text-center font-semibold">
+                          {admin && <TableCell className="text-center font-semibold">
                             {customer.purchasesCount}
-                          </TableCell>
+                          </TableCell>}
                           <TableCell className="text-center">
                             <Badge variant={customer.outstandingBalance > 0 ? "destructive" : "success"} className="tabular-nums">
                               {formatCurrency(customer.outstandingBalance)}
@@ -1098,6 +1128,7 @@ export default function CustomersPage() {
                           <TableCell>
                             <div className="flex items-center justify-end gap-1.5">
                               <Button size="sm" variant="outline" className="px-2" onClick={() => setAccountCustomer(customer)}>Cuenta</Button>
+                              {admin && <>
                               <Button
                                 size="icon"
                                 variant="outline"
@@ -1117,13 +1148,14 @@ export default function CustomersPage() {
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>
+                              </>}
                             </div>
                           </TableCell>
                         </TableRow>
                       ))
                     ) : (
                       <TableRow>
-                        <TableCell colSpan={6}>
+                        <TableCell colSpan={admin ? 6 : 5}>
                           <div className="py-14 text-center">
                             <p className="text-base font-semibold text-[var(--foreground)]">
                               No hay clientes para esos filtros
@@ -1160,6 +1192,7 @@ export default function CustomersPage() {
 
       {accountCustomer && (
         <CustomerAccount
+          admin={admin}
           customer={accountCustomer}
           onClose={() => setAccountCustomer(null)}
           onNewSale={() => {
@@ -1601,7 +1634,7 @@ export default function CustomersPage() {
       )}
       {invoiceSaleId && (
         <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
-          onIssued={async (sale) => { await downloadSaleReceiptPdf(sale); }} />
+          onIssued={async (sale) => { await downloadSaleReceiptPdf(admin ? sale : await getSaleForReprint(sale.id)); }} />
       )}
       {deliveryPreview && (
         <Modal label="Vista previa del remito" onClose={() => setDeliveryPreview(null)}>

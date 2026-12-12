@@ -3,6 +3,8 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { apiRequest } from "@/lib/api/client";
+import { NAV_ITEMS } from "./nav-items";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TopNavbar, type AppHeaderVariant } from "@/components/layout/top-navbar";
 import { LoadingState } from "@/components/ui/spinner";
@@ -84,6 +86,33 @@ export function AppShell({
   }, [isAuthenticated, pathname, router]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
+    const section = NAV_ITEMS.find(item => item.href === pathname)
+      ?? NAV_ITEMS.find(item => pathname.startsWith(item.href + "/"));
+    const report = () => {
+      if (!getStoredAuthSession() || !navigator.onLine) return;
+      void apiRequest("/auth/presence", {
+        method: "POST",
+        body: document.hidden ? {} : { section: section?.href ?? "" },
+        timeoutMs: 10000,
+      }).catch(() => {
+        // A 401 clears the session in apiRequest. Retry network failures on the next tick.
+      });
+    };
+    report();
+    const timer = window.setInterval(report, 15000);
+    window.addEventListener("online", report);
+    window.addEventListener("pageshow", report);
+    document.addEventListener("visibilitychange", report);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", report);
+      window.removeEventListener("pageshow", report);
+      document.removeEventListener("visibilitychange", report);
+    };
+  }, [isAuthenticated, pathname]);
+
+  useEffect(() => {
     setMobileSidebarOpen(false);
   }, [pathname, setMobileSidebarOpen]);
 
@@ -112,6 +141,7 @@ export function AppShell({
     }
 
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!getStoredAuthSession()) return;
       event.preventDefault();
       // Modern browsers intentionally ignore custom text here and show a generic message.
       event.returnValue = "";

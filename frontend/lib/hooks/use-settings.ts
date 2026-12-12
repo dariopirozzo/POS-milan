@@ -36,6 +36,7 @@ function syncSessionFromSettings(settings: SettingsResponse) {
 
 export function useSettings() {
   return useQuery<SettingsResponse>({
+    enabled: getStoredAuthSession()?.user.role === "admin",
     queryKey: ["settings"],
     queryFn: () => getSettings(),
   });

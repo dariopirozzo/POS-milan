@@ -25,7 +25,7 @@ function sanitizeSettings(input: {
   user: {
     _id: unknown;
     name: string;
-    email: string;
+    email?: string;
     role: 'admin' | 'employee';
     createdAt: Date;
   };
@@ -43,7 +43,7 @@ function sanitizeSettings(input: {
     profile: {
       id: String(input.user._id),
       name: input.user.name,
-      email: input.user.email,
+      email: input.user.email ?? "",
       role: input.user.role,
       createdAt: input.user.createdAt,
     },
@@ -86,7 +86,7 @@ export class SettingsService {
   ) {
     const { user, business } = await loadSettingsContext(userId, businessId);
 
-    if (input.email && input.email.toLowerCase() !== user.email.toLowerCase()) {
+    if (input.email && input.email.toLowerCase() !== user.email?.toLowerCase()) {
       const existing = await User.findOne({ email: input.email.toLowerCase(), _id: { $ne: userId } });
       if (existing) {
         throw new AppError('El correo electrónico ya está en uso', 409);

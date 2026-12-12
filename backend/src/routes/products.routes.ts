@@ -96,7 +96,7 @@ const updateProductSchema = z.object({
       stock: z.number().int().optional(),
       minimumStock: z.number().int().min(0).optional(),
       vatTreatment,
-    })
+    }).strict()
     .refine((data) => Object.keys(data).length > 0, {
       message: 'Enviá al menos un campo para actualizar',
     }),

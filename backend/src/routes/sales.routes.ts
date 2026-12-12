@@ -9,8 +9,10 @@ import {
   issueHistoricalCreditNote,
   issueFiscalTicket,
   listSales,
+  listOperationalSales,
   listSalesHistory,
   getHistoricalSale,
+  reprintSale,
   retrySaleBilling,
 } from '../controllers/sales.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
@@ -107,6 +109,7 @@ const retrySaleBillingSchema = z.object({
 
 router.use(authMiddleware);
 router.get('/', validate(listSalesSchema), listSales);
+router.get('/operational', validate(z.object({ body: z.object({}), params: z.object({}), query: z.object({ page: z.string().regex(/^[1-9]\d{0,5}$/) }) })), listOperationalSales);
 router.get('/history', validate(listSalesSchema.extend({
   query: z.object({
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -123,6 +126,7 @@ router.get('/history/:id', validate(historicalSaleParamsSchema), getHistoricalSa
 router.post('/history/:id/credit-note', validate(historicalSaleParamsSchema.extend({
   body: creditNoteBodySchema,
 })), issueHistoricalCreditNote);
+router.post('/:id/reprint', validate(saleIdParamsSchema), reprintSale);
 router.get('/:id', validate(saleIdParamsSchema), getSaleDetail);
 router.delete('/:id', validate(saleIdParamsSchema), deleteSale);
 router.post('/:id/retry-billing', validate(retrySaleBillingSchema), retrySaleBilling);

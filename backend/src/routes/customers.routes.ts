@@ -8,6 +8,8 @@ import {
   getCustomerDsiHistory,
   getCustomerAccount,
   getCustomerSalesCommission,
+  getCustomerOperationalSales,
+  reprintCustomerHistoricalSale,
   recordCustomerAccountReceipt,
   listCustomers,
   updateCustomer,
@@ -74,6 +76,7 @@ const updateCustomerSchema = z.object({
 router.use(authMiddleware);
 
 router.get('/', validate(listCustomersSchema), listCustomers);
+router.get('/operational-sales', getCustomerOperationalSales);
 router.get('/commission', validate(z.object({
   body: z.object({}),
   params: z.object({}),
@@ -91,6 +94,9 @@ router.get('/:id/dsi', validate(customerIdSchema.extend({
   }),
 })), getCustomerDsiHistory);
 router.get('/:id/account', validate(customerIdSchema), getCustomerAccount);
+router.post('/:id/account/:movementId/reprint', validate(customerIdSchema.extend({
+  params: z.object({ id: objectIdSchema, movementId: z.string().regex(/^\d{1,10}$/) }),
+})), reprintCustomerHistoricalSale);
 router.post('/:id/account-receipts', validate(customerIdSchema.extend({
   body: z.object({
     source: z.enum(['milan', 'dsi']),

@@ -19,8 +19,11 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    let previous = getStoredAuthSession()?.token;
     return subscribeToAuthSession(() => {
-      if (!getStoredAuthSession()) {
+      const token = getStoredAuthSession()?.token;
+      if (previous !== token) {
+        previous = token;
         queryClient.clear();
       }
     });

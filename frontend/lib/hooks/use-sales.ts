@@ -31,10 +31,10 @@ export function useCreateSale() {
   });
 }
 
-export function useSales(limit = 100) {
+export function useSales(limit = 100, enabled = true) {
   return useQuery<SaleSummary[]>({
     queryKey: ["sales", { limit }],
-    queryFn: () => getSales(limit),
+    queryFn: () => getSales(limit), enabled,
   });
 }
 
@@ -58,7 +58,7 @@ export function useRetrySaleBilling() {
       queryClient.invalidateQueries({ queryKey: ["analytics"] });
       queryClient.invalidateQueries({ queryKey: ["cash-register"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      queryClient.setQueryData(["sales", "detail", sale.id], sale);
+      if (Array.isArray(sale.items)) queryClient.setQueryData(["sales", "detail", sale.id], sale);
     },
   });
 }
@@ -92,7 +92,7 @@ export function useIssueSaleFiscalTicket() {
       queryClient.invalidateQueries({ queryKey: ["analytics"] });
       queryClient.invalidateQueries({ queryKey: ["cash-register"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      queryClient.setQueryData(["sales", "detail", sale.id], sale);
+      if (Array.isArray(sale.items)) queryClient.setQueryData(["sales", "detail", sale.id], sale);
     },
   });
 }

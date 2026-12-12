@@ -1,6 +1,8 @@
 "use client";
 
 
+import { getSaleForReprint } from "@/lib/api/sales";
+import { useRole } from "@/lib/auth/access";
 import { useQuery } from "@tanstack/react-query";
 import {
   CalendarDays,
@@ -120,6 +122,8 @@ function saleBadge(sale: SalesHistoryRow) {
 }
 
 export default function SalesPage() {
+  const admin = useRole() === "admin";
+
   const retryBilling = useRetrySaleBilling();
   const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const deleteSale = useDeleteSale();
@@ -136,13 +140,13 @@ export default function SalesPage() {
   const salesCountFrom = range?.from ?? ALL_TIME_SALES_FROM;
   const salesCountTo = range?.to ?? toDateInputValue(new Date());
   const history = useQuery({
-    queryKey: ["sales", "history", salesCountFrom, salesCountTo, currentPage],
+    queryKey: ["sales", "history", admin, salesCountFrom, salesCountTo, currentPage],
     queryFn: ({ signal }) => getSalesHistory(salesCountFrom, salesCountTo, currentPage, signal),
   });
   const salesInsights = useQuery({
     queryKey: ["sales", "insights", salesCountFrom, salesCountTo],
     queryFn: () => getSalesInsightsByRange(salesCountFrom, salesCountTo),
-    enabled: range !== null,
+    enabled: admin && range !== null,
   });
   const { isLoading, isError } = history;
   const paginatedSales = history.data?.items ?? [];
@@ -153,7 +157,7 @@ export default function SalesPage() {
   if (history.data && currentPage > totalPages) setCurrentPage(totalPages);
 
   useEffect(() => {
-    if (!saleDetail.data) {
+    if (!admin || !saleDetail.data) {
       return;
     }
 
@@ -174,7 +178,7 @@ export default function SalesPage() {
     return () => {
       cancelled = true;
     };
-  }, [saleDetail.data]);
+  }, [admin, saleDetail.data]);
 
   const handleRetryBilling = async (saleId: string, billingError?: string | null) => {
     if (isFiscalRecipientRejection(billingError)) {
@@ -246,7 +250,7 @@ export default function SalesPage() {
       subtitle="Operaciones, comprobantes y facturación en un solo lugar"
       headerVariant="sales"
       headerBadge={
-        range
+        admin && range
           ? salesInsights.isLoading
             ? "Calculando ventas…"
             : salesInsights.data && `${salesInsights.data.salesCount} ventas`
@@ -267,7 +271,7 @@ export default function SalesPage() {
               </span>
               <div>
                 <CardTitle>Consultar período</CardTitle>
-                <p className="mt-1 text-xs text-[var(--muted)]">Analizá cantidad, facturación y productos destacados.</p>
+                <p className="mt-1 text-xs text-[var(--muted)]">{admin ? "Analizá cantidad, facturación y productos destacados." : "Filtrá las ventas registradas por fecha."}</p>
               </div>
             </div>
           </CardHeader>
@@ -289,7 +293,7 @@ export default function SalesPage() {
               </div>
             </div>
 
-            {range && salesInsights.data ? (
+            {admin && range && salesInsights.data ? (
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="rounded-2xl border border-[var(--whole-wheat)] bg-[var(--eucalyptus-soft)] p-4">
                   <p className="text-xs text-[var(--muted)]">Cantidad de ventas</p>
@@ -340,7 +344,7 @@ export default function SalesPage() {
                   <TableHeader>
                     <TableRow className="bg-[#fbf8f6] hover:bg-[#fbf8f6]">
                       <TableHead className="w-[17%]">Venta</TableHead>
-                      <TableHead className="w-[14%] text-right">Total</TableHead>
+                      {admin && <TableHead className="w-[14%] text-right">Total</TableHead>}
                       <TableHead className="w-[18%]">Cobro</TableHead>
                       <TableHead className="w-[21%]">Cliente y vendedor</TableHead>
                       <TableHead className="w-[20%]">Estado fiscal</TableHead>
@@ -367,14 +371,14 @@ export default function SalesPage() {
                             {formatSaleTime(sale.createdAt)} · {sale.historical?.number ?? (sale.ticketNumber ? `Ticket #${sale.ticketNumber}` : `#${sale.id.slice(-6).toUpperCase()}`)}
                           </p>
                         </TableCell>
-                        <TableCell className="text-right font-bold tabular-nums text-[var(--foreground)]">
+                        {admin && <TableCell className="text-right font-bold tabular-nums text-[var(--foreground)]">
                           {formatCurrency(sale.total)}
-                        </TableCell>
+                        </TableCell>}
                         <TableCell>
                           <p className="font-medium text-[var(--foreground)]">{paymentLabel(sale)}</p>
                           <p className="mt-1 text-xs text-[var(--muted)]">
                             {sale.itemCount} {sale.itemCount === 1 ? "ítem" : "ítems"}
-                            {sale.paymentMethod === "mixed" ? ` · ${sale.paymentBreakdown.length} medios` : ""}
+                            {sale.paymentMethod === "mixed" ? ` · ${sale.paymentMethodCount ?? sale.paymentBreakdown.length} medios` : ""}
                           </p>
                         </TableCell>
                         <TableCell>
@@ -388,7 +392,7 @@ export default function SalesPage() {
                             >
                               {saleBadge(sale).label}
                             </Badge>
-                            {!sale.historical && isCreditableInvoice(sale.fiscalInvoice) && <SaleCreditNoteButton saleId={sale.id} />}
+                            {admin && !sale.historical && isCreditableInvoice(sale.fiscalInvoice) && <SaleCreditNoteButton saleId={sale.id} />}
                             {!sale.historical && sale.billingStatus === "pending" ? (
                               <Button
                                 size="sm"
@@ -423,7 +427,7 @@ export default function SalesPage() {
                             <Button size="icon" variant="ghost" className="h-10 w-10" onClick={(event) => { event.stopPropagation(); setSelectedSaleId(sale.id); }} aria-label="Ver detalle" title="Ver detalle">
                               <Eye className="h-4 w-4" />
                             </Button>
-                            {!sale.historical && <Button
+                            {admin && !sale.historical && <Button
                               size="icon"
                               variant="ghost"
                               className="h-10 w-10 hover:bg-[#fff1f0]"
@@ -463,7 +467,8 @@ export default function SalesPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-xs font-medium text-[var(--muted)]">{formatSaleDate(sale.createdAt)} · {formatSaleTime(sale.createdAt)}{sale.historical && ` · ${sale.historical.number}`}</p>
-                        <p className="mt-1 text-xl font-bold tabular-nums text-[var(--foreground)]">{formatCurrency(sale.total)}</p>
+                        {admin ? <p className="mt-1 text-xl font-bold tabular-nums text-[var(--foreground)]">{formatCurrency(sale.total)}</p>
+                          : <p className="mt-1 font-semibold">{sale.ticketNumber ? `Ticket #${sale.ticketNumber}` : `#${sale.id.slice(-6).toUpperCase()}`}</p>}
                       </div>
                       <Badge
                         variant={saleBadge(sale).variant}
@@ -475,7 +480,7 @@ export default function SalesPage() {
                       <div className="col-span-2"><p className="text-xs text-[var(--muted)]">Cliente · vendedor</p><p className="mt-1 truncate font-medium">{sale.customer?.name ?? "Consumidor final"} · {sale.soldBy?.name ?? "Sin asignar"}</p></div>
                     </div>
                     <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
-                      {!sale.historical && isCreditableInvoice(sale.fiscalInvoice) && <SaleCreditNoteButton saleId={sale.id} />}
+                      {admin && !sale.historical && isCreditableInvoice(sale.fiscalInvoice) && <SaleCreditNoteButton saleId={sale.id} />}
                       {!sale.historical && sale.billingStatus === "pending" ? (
                         <Button size="sm" variant="outline" disabled={retryBilling.isPending && retryBilling.variables === sale.id} onClick={(event) => { event.stopPropagation(); void handleRetryBilling(sale.id, sale.billingError); }}>
                           {isFiscalRecipientRejection(sale.billingError) ? "Corregir datos fiscales" : "Reintentar"}
@@ -485,7 +490,7 @@ export default function SalesPage() {
                         <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); setInvoiceSaleId(sale.id); }}>Facturar</Button>
                       ) : null}
                       <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); setSelectedSaleId(sale.id); }}><Eye className="h-4 w-4" />Ver detalle</Button>
-                      {!sale.historical && <Button size="icon" variant="ghost" className="h-10 w-10 hover:bg-[#fff1f0]" onClick={(event) => { event.stopPropagation(); setSaleToDeleteId(sale.id); }} aria-label="Eliminar venta"><Trash2 className="h-4 w-4 text-[var(--danger)]" /></Button>}
+                      {admin && !sale.historical && <Button size="icon" variant="ghost" className="h-10 w-10 hover:bg-[#fff1f0]" onClick={(event) => { event.stopPropagation(); setSaleToDeleteId(sale.id); }} aria-label="Eliminar venta"><Trash2 className="h-4 w-4 text-[var(--danger)]" /></Button>}
                     </div>
                   </article>
                 ))}
@@ -521,7 +526,7 @@ export default function SalesPage() {
         </Card>
       </div>
 
-      {saleToDeleteId ? (
+      {admin && saleToDeleteId ? (
         <Modal label="Confirmar eliminación de venta" onClose={() => { if (!deleteSale.isPending) setSaleToDeleteId(null); }}>
           <ModalPanel className="max-w-md p-4 sm:p-6">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--muted)]">
@@ -557,7 +562,7 @@ export default function SalesPage() {
         </Modal>
       ) : null}
 
-      {selectedSaleId && isHistorical ? <HistoricalSaleDetail id={selectedSaleId} onClose={closeSaleDetail} /> : null}
+      {admin && selectedSaleId && isHistorical ? <HistoricalSaleDetail id={selectedSaleId} onClose={closeSaleDetail} /> : null}
 
       {selectedSaleId && !isHistorical ? (
         <Modal label="Detalle de venta" onClose={closeSaleDetail}>
@@ -584,7 +589,7 @@ export default function SalesPage() {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <p className="text-sm text-[var(--muted)]">
-                      Estamos trayendo los ítems, pagos y datos fiscales de la venta.
+                      Cargando los datos de la venta.
                     </p>
                     <div className="space-y-3">
                       <Skeleton className="h-12" />
@@ -643,8 +648,7 @@ export default function SalesPage() {
                           <TableRow>
                             <TableHead>Producto</TableHead>
                             <TableHead>Cantidad</TableHead>
-                            <TableHead>Precio</TableHead>
-                            <TableHead>Total</TableHead>
+                            {admin && <><TableHead>Precio</TableHead><TableHead>Total</TableHead></>}
                           </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -653,14 +657,13 @@ export default function SalesPage() {
                               <TableCell>
                                 <div>
                                   <p className="font-medium text-[var(--foreground)]">{item.name}</p>
-                                  <p className="text-xs text-[var(--muted)]">
+                                  {admin && <p className="text-xs text-[var(--muted)]">
                                     {item.barcode || "Ítem manual"}
-                                  </p>
+                                  </p>}
                                 </div>
                               </TableCell>
                               <TableCell>{item.quantity}</TableCell>
-                              <TableCell>{formatCurrency(item.price)}</TableCell>
-                              <TableCell>{formatCurrency(item.total)}</TableCell>
+                              {admin && <><TableCell>{formatCurrency(item.price)}</TableCell><TableCell>{formatCurrency(item.total)}</TableCell></>}
                             </TableRow>
                           ))}
                         </TableBody>
@@ -708,7 +711,7 @@ export default function SalesPage() {
                           >
                             {BILLING_BADGES[saleDetail.data.billingStatus].label}
                           </Badge>
-                          {saleDetail.data.billingStatus === "pending" ? (
+                          {admin && saleDetail.data.billingStatus === "pending" ? (
                             <Button
                               size="sm"
                               variant="outline"
@@ -724,7 +727,7 @@ export default function SalesPage() {
                                 : isFiscalRecipientRejection(saleDetail.data.billingError) ? "Corregir datos fiscales" : "Reintentar"}
                             </Button>
                           ) : null}
-                          {saleDetail.data.billingStatus === "not_applicable" ? (
+                          {admin && saleDetail.data.billingStatus === "not_applicable" ? (
                             <Button
                               size="sm"
                               variant="outline"
@@ -735,17 +738,17 @@ export default function SalesPage() {
                           ) : null}
                         </div>
                       </div>
-                      {saleDetail.data.fiscalInvoice ? (
+                      {(saleDetail.data.fiscalInvoice || saleDetail.data.fiscalReference) ? (
                         <>
                           <div className="flex items-center justify-between">
                             <span className="text-[var(--muted)]">Comprobante</span>
-                            <span>{saleDetail.data.fiscalInvoice.voucherNumber}</span>
+                            <span>{saleDetail.data.fiscalInvoice?.voucherNumber ?? saleDetail.data.fiscalReference?.voucherNumber}</span>
                           </div>
                           <div className="flex items-center justify-between">
                             <span className="text-[var(--muted)]">CAE</span>
-                            <span>{saleDetail.data.fiscalInvoice.cae}</span>
+                            <span>{saleDetail.data.fiscalInvoice?.cae ?? saleDetail.data.fiscalReference?.cae}</span>
                           </div>
-                          {isCreditableInvoice(saleDetail.data.fiscalInvoice) && (
+                          {admin && isCreditableInvoice(saleDetail.data.fiscalInvoice) && (
                             <SaleCreditNoteButton saleId={saleDetail.data.id} issued={Boolean(saleDetail.data.creditNote)} />
                           )}
                         </>
@@ -755,7 +758,7 @@ export default function SalesPage() {
                           {saleDetail.data.billingError}
                         </div>
                       ) : null}
-                      {saleDetail.data.discountAmount > 0 ? (
+                      {admin && saleDetail.data.discountAmount > 0 ? (
                         <>
                           <div className="flex items-center justify-between">
                             <span className="text-[var(--muted)]">Subtotal</span>
@@ -767,14 +770,20 @@ export default function SalesPage() {
                           </div>
                         </>
                       ) : null}
-                      <div className="flex items-center justify-between font-semibold text-[var(--foreground)]">
+                      {!admin && saleDetail.data.discountPercentage > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-[var(--muted)]">Descuento</span>
+                          <span>{saleDetail.data.discountPercentage}%</span>
+                        </div>
+                      )}
+                      {admin && <div className="flex items-center justify-between font-semibold text-[var(--foreground)]">
                         <span>Total</span>
                         <span>{formatCurrency(saleDetail.data.total)}</span>
-                      </div>
+                      </div>}
                     </CardContent>
                   </Card>
 
-                  <Card className="bg-white/95">
+                  {admin && <Card className="bg-white/95">
                     <CardHeader className="pb-3">
                       <CardTitle>Desglose de pago</CardTitle>
                     </CardHeader>
@@ -786,14 +795,14 @@ export default function SalesPage() {
                         </div>
                       ))}
                     </CardContent>
-                  </Card>
+                  </Card>}
 
                   <Card className="bg-white/95">
                     <CardHeader className="pb-3">
                       <CardTitle>Ticket</CardTitle>
                     </CardHeader>
                     <CardContent className="space-y-3">
-                      <div className="h-72 overflow-hidden rounded-[20px] border border-[var(--border)] bg-white">
+                      {admin && <div className="h-72 overflow-hidden rounded-[20px] border border-[var(--border)] bg-white">
                         {salePreviewHtml ? (
                           <iframe
                             title="Vista previa ticket"
@@ -805,15 +814,15 @@ export default function SalesPage() {
                             Generando vista previa del ticket...
                           </div>
                         )}
-                      </div>
+                      </div>}
                       <div className="grid gap-2">
-                        {saleDetail.data.customer && (
+                        {(saleDetail.data.customer || saleDetail.data.hasCustomer) && (
                           <Button
                             variant="outline"
                             className="w-full"
-                            onClick={() => {
+                            onClick={async () => {
                               try {
-                                downloadDeliveryNotePdf(saleDetail.data);
+                                downloadDeliveryNotePdf(admin ? saleDetail.data : await getSaleForReprint(selectedSaleId));
                               } catch {
                                 toast.error("No se pudo descargar el remito");
                               }
@@ -822,12 +831,18 @@ export default function SalesPage() {
                             Descargar remito PDF
                           </Button>
                         )}
-                        <ThermalSalePrintButton className="w-full" sale={saleDetail.data} />
+                        {admin
+                          ? <ThermalSalePrintButton className="w-full" sale={saleDetail.data} />
+                          : <ThermalSalePrintButton className="w-full" loadSale={() => getSaleForReprint(selectedSaleId)} />}
                         <Button
                           variant="outline"
                           className="w-full"
-                          onClick={() => {
-                            void downloadSaleReceiptPdf(saleDetail.data);
+                          onClick={async () => {
+                            try {
+                              await downloadSaleReceiptPdf(admin ? saleDetail.data : await getSaleForReprint(selectedSaleId));
+                            } catch {
+                              toast.error("No se pudo descargar el ticket");
+                            }
                           }}
                         >
                           Descargar PDF

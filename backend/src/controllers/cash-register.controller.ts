@@ -18,7 +18,8 @@ function assertUser(req: Request) {
 export const getCashRegisterOverview = asyncHandler(async (req: Request, res: Response) => {
   const { businessId } = assertUser(req);
   const result = await cashRegisterService.getOverview(businessId);
-  res.status(200).json(result);
+  const current = result.currentSession;
+  res.json(req.user?.role === 'employee' ? { currentSession: current && { id: current.id, status: current.status } } : result);
 });
 
 export const openCashRegister = asyncHandler(async (req: Request, res: Response) => {
@@ -28,15 +29,16 @@ export const openCashRegister = asyncHandler(async (req: Request, res: Response)
   const result = await cashRegisterService.openSession(businessId, userId, openingCash, {
     trigger,
   });
-  res.status(201).json(result);
+  res.status(201).json(req.user?.role === 'employee' ? { id: result.id, status: result.status } : result);
 });
 
 export const closeCashRegister = asyncHandler(async (req: Request, res: Response) => {
   const { businessId, userId } = assertUser(req);
   const rawActualCash = req.body?.actualCash;
   const actualCash = rawActualCash == null ? undefined : Number(rawActualCash);
+  if (req.user?.role === 'employee' && actualCash === undefined) throw new AppError('Ingresá el efectivo contado', 400);
   const result = await cashRegisterService.closeSession(businessId, req.params.id, userId, actualCash);
-  res.status(200).json(result);
+  res.json(req.user?.role === 'employee' ? { id: result.id, status: result.status } : result);
 });
 
 export const registerSupplierPayment = asyncHandler(async (req: Request, res: Response) => {
