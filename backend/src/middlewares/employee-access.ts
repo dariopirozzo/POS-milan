@@ -7,7 +7,7 @@ const employeeRoutes: Record<string, string[]> = {
     '/customers/:id/account', '/sales', '/sales/operational', '/sales/history', '/sales/:id', '/cash-register',
     '/purchase-orders', '/purchase-orders/:id', '/purchase-orders/:id/download'],
   POST: ['/auth/presence', '/auth/logout', '/suppliers', '/customers', '/products', '/products/generate-barcode',
-    '/sales', '/sales/:id/reprint',
+    '/products/price-updates/preview', '/products/price-updates/apply', '/sales', '/sales/:id/reprint',
     '/sales/:id/retry-billing', '/sales/:id/issue-fiscal-ticket', '/customers/:id/account-receipts', '/customers/:id/account/:movementId/reprint',
     '/purchases', '/purchases/drafts/:id/complete', '/purchases/:id/payment-order',
     '/cash-register/open', '/cash-register/:id/close', '/purchase-orders', '/purchase-orders/:id/baseline'],

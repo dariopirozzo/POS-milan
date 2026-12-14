@@ -289,9 +289,9 @@ export default function ProductsPage() {
                       {pageLoading ? "Buscando productos..." : pageData ? `${pageData.total} resultados` : "Resultados no disponibles"}
                     </span>
                     <Button asChild className="bg-[#6552ad] hover:bg-[#554498]"><Link href="/products/new"><PackagePlus className="h-4 w-4" />Agregar producto</Link></Button>
-                    {admin && <Button type="button" variant="outline" disabled={!products?.length} onClick={() => setPriceUpdateOpen(true)}>
+                    <Button type="button" variant="outline" disabled={!products?.length} onClick={() => setPriceUpdateOpen(true)}>
                       <Percent className="h-4 w-4" /> Actualizar precios
-                    </Button>}
+                    </Button>
                   </div>
                 </div>
               </CardHeader>

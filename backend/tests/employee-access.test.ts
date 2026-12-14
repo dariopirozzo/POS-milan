@@ -81,7 +81,7 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
     await call(path, 'GET', undefined, seller, 403);
   }
   for (const [path, method] of [[`/sales/${fakeId}`, 'DELETE'], [`/sales/${fakeId}/credit-note`, 'POST'],
-    ['/products/price-updates/apply', 'POST'], [`/products/${fakeId}`, 'DELETE'], ['/settings/business', 'PUT']]) {
+    [`/products/${fakeId}`, 'DELETE'], ['/settings/business', 'PUT']]) {
     await call(path, method, {}, seller, 403);
   }
   await call('/products/categories', 'POST', { name: 'Fragancias' }, admin, 201);
@@ -108,6 +108,20 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   assert.equal(edited.price, 20);
   assert.equal((await call('/products')).items[0].profitPercentage, 67);
   assert.equal((await call('/products', 'GET', undefined, admin)).items[0].profitPercentage, 67);
+  const previewPath = '/products/price-updates/preview';
+  const applyPath = '/products/price-updates/apply';
+  const productId = product._id;
+  const preview = await call(previewPath, 'POST', { productIds: [productId], percentage: 25 });
+  assert.deepEqual(preview, [{ productId, name: fields.name, currentPrice: 20, newPrice: 25 }]);
+  const adjustment = { products: [{ productId, currentPrice: 20 }], percentage: 25 };
+  await call(applyPath, 'POST', { ...adjustment, profitPercentage: 90 }, seller, 403);
+  assert.deepEqual(await call(applyPath, 'POST', adjustment), { updatedCount: 1 });
+  await call(applyPath, 'POST', adjustment, seller, 409);
+  const adjusted = (await call('/products')).items[0];
+  assert.equal(adjusted.price, 25);
+  assert.equal(adjusted.profitPercentage, 108);
+  await call(applyPath, 'POST', { products: [{ productId, currentPrice: 25 }], percentage: -20 });
+  assert.equal((await call('/products')).items[0].price, 20);
   const supplier = await call('/suppliers', 'POST', { name: 'Distribuidor' }, seller, 201);
   assert.ok(await Supplier.exists({ _id: supplier.id, businessId: id }));
   await call('/suppliers/' + supplier.id, 'PUT', { name: 'Otro' }, seller, 403);
