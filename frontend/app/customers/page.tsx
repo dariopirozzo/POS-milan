@@ -21,6 +21,7 @@ import { toast } from "sonner";
 
 import { useRole } from "@/lib/auth/access";
 import { getSaleForReprint } from "@/lib/api/sales";
+import { OutstandingSales } from "./outstanding-sales";
 import { CustomerAccount } from "@/components/customer-account";
 import { ExistingSaleInvoiceDialog, InvoiceCheckoutDialog } from "@/components/invoice-checkout-dialog";
 import { SaleCreditNoteButton } from "@/components/sale-credit-note";
@@ -68,6 +69,7 @@ import {
 import { useProducts } from "@/lib/hooks/use-products";
 import { isSaphirusProduct, matchesBarcode } from "@/lib/api/products";
 import { useCreateSale, useRetrySaleBilling, useSales } from "@/lib/hooks/use-sales";
+import { buildMonthlySalesPdf, type MonthlySalesReport } from "@/lib/printing/monthly-sales";
 import { buildDeliveryNotePdf } from "@/lib/printing/delivery-note";
 import { apiRequest } from "@/lib/api/client";
 import { formatCurrency } from "@/lib/utils";
@@ -310,6 +312,7 @@ export default function CustomersPage() {
   const customersQuery = useCustomers("", true);
   const [customerToDeactivate, setCustomerToDeactivate] = useState<Customer | null>(null);
   const [accountCustomer, setAccountCustomer] = useState<Customer | null>(null);
+  const [accountSaleId, setAccountSaleId] = useState<string>();
   const [onAccount, setOnAccount] = useState(false);
   const [initialPayment, setInitialPayment] = useState("0");
   const [saleReference, setSaleReference] = useState("");
@@ -323,7 +326,7 @@ export default function CustomersPage() {
 
   const [search, setSearch] = useState("");
   const [salesFilter, setSalesFilter] = useState<SalesFilter>("all");
-  const [customersTab, setCustomersTab] = useState<"customers" | "sales" | "pending-invoices">("customers");
+  const [customersTab, setCustomersTab] = useState<"customers" | "sales" | "arca" | "pending-invoices">("customers");
   const [commissionFrom, setCommissionFrom] = useState("");
   const [commissionTo, setCommissionTo] = useState("");
   const [customerForm, setCustomerForm] = useState<CustomerFormState>(emptyCustomerForm);
@@ -338,9 +341,10 @@ export default function CustomersPage() {
   const [showInvoiceDialog, setShowInvoiceDialog] = useState(false);
   const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, "mixed">>("cash");
-  const [deliveryPreview, setDeliveryPreview] = useState<{ url: string; fileName: string } | null>(null);
-  const deliveryFrameRef = useRef<HTMLIFrameElement>(null);
-  useEffect(() => () => { if (deliveryPreview) URL.revokeObjectURL(deliveryPreview.url); }, [deliveryPreview]);
+  const [preparingReport, setPreparingReport] = useState(false);
+  const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string; fileName: string } | null>(null);
+  const pdfFrameRef = useRef<HTMLIFrameElement>(null);
+  useEffect(() => () => { if (pdfPreview) URL.revokeObjectURL(pdfPreview.url); }, [pdfPreview]);
 
   const customers = customersQuery.data ?? EMPTY_CUSTOMERS;
   const products = productsQuery.data ?? EMPTY_PRODUCTS;
@@ -364,7 +368,7 @@ export default function CustomersPage() {
     ),
   });
   const operationalSalesQuery = useQuery({
-    enabled: !admin && customersTab !== "customers",
+    enabled: !admin && (customersTab === "sales" || customersTab === "arca"),
     queryKey: ["customers", "operational-sales"],
     queryFn: ({ signal }) => apiRequest<{ from: string; to: string; sales: MonthlySale[]; pending: PendingCustomerInvoice[] }>(
       "/customers/operational-sales", { signal },
@@ -537,12 +541,29 @@ export default function CustomersPage() {
     }
   };
 
+  const previewMonthlySales = async () => {
+    setPreparingReport(true);
+    try {
+      const report = await apiRequest<MonthlySalesReport>("/customers/monthly-sales-print");
+      if (!report.sales.length) {
+        toast.info("Todavía no hay ventas Saphirus este mes.");
+        return;
+      }
+      const { pdf, fileName } = buildMonthlySalesPdf(report);
+      setPdfPreview({ title: "Ventas del mes · Clientes Saphirus", url: URL.createObjectURL(pdf.output("blob")), fileName });
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo generar el listado de ventas."));
+    } finally {
+      setPreparingReport(false);
+    }
+  };
+
   const previewDeliveryNote = async (sale: SaleDetail) => {
     try {
       // Billing retries can return only the operational summary for employees.
       const printable = Array.isArray(sale.items) ? sale : await getSaleForReprint(sale.id);
       const { pdf, fileName } = buildDeliveryNotePdf(printable);
-      setDeliveryPreview({ url: URL.createObjectURL(pdf.output("blob")), fileName });
+      setPdfPreview({ title: "Vista previa del remito", url: URL.createObjectURL(pdf.output("blob")), fileName });
     } catch {
       toast.warning("Venta registrada. Podés descargar el remito desde la cuenta del cliente.");
     }
@@ -564,21 +585,11 @@ export default function CustomersPage() {
   };
 
   const addProduct = (product: Product) => {
-    if (product.stock <= 0) {
-      toast.error(`${product.name} no tiene stock disponible.`);
-      return;
-    }
-
     setCart((current) => {
       const existing = current.find((item) => item.product.id === product.id);
 
       if (!existing) {
         return [...current, { product, quantity: 1, price: product.price }];
-      }
-
-      if (existing.quantity + 1 > product.stock) {
-        toast.error(`${product.name} solo tiene ${product.stock} unidades disponibles.`);
-        return current;
       }
 
       return current.map((item) =>
@@ -588,21 +599,10 @@ export default function CustomersPage() {
   };
 
   const updateQuantity = (productId: string, quantity: number) => {
-    setCart((current) =>
-      current.map((item) => {
-        if (item.product.id !== productId) {
-          return item;
-        }
-
-        const nextQuantity = Math.max(1, Math.min(quantity, item.product.stock));
-
-        if (nextQuantity !== quantity) {
-          toast.error(`${item.product.name} solo tiene ${item.product.stock} unidades disponibles.`);
-        }
-
-        return { ...item, quantity: nextQuantity };
-      }),
-    );
+    if (!Number.isSafeInteger(quantity) || quantity < 1) return;
+    setCart((current) => current.map((item) =>
+      item.product.id === productId ? { ...item, quantity } : item,
+    ));
   };
 
   const updatePrice = (productId: string, price: number) => {
@@ -729,7 +729,7 @@ export default function CustomersPage() {
           </CardContent>
         </Card>}
 
-        <div className="flex w-fit rounded-2xl border bg-white p-1 shadow-[var(--shadow-sm)]">
+        <div className="flex w-fit max-w-full flex-wrap rounded-2xl border bg-white p-1 shadow-[var(--shadow-sm)]">
           <button
             type="button"
             className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "customers" ? "bg-[var(--primary-strong)] text-white" : "text-[var(--muted)]"}`}
@@ -747,10 +747,17 @@ export default function CustomersPage() {
           </button>
           <button
             type="button"
-            className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "pending-invoices" ? "bg-[var(--tertiary)] text-[#402800]" : "text-[var(--muted)]"}`}
+            className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "pending-invoices" ? "bg-[var(--primary-strong)] text-white" : "text-[var(--muted)]"}`}
             onClick={() => setCustomersTab("pending-invoices")}
           >
             Facturas pendientes
+          </button>
+          <button
+            type="button"
+            className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${customersTab === "arca" ? "bg-[var(--tertiary)] text-[#402800]" : "text-[var(--muted)]"}`}
+            onClick={() => setCustomersTab("arca")}
+          >
+            Pendientes ARCA
             {admin && pendingCustomerInvoices.length > 0 && (
               <span className="ml-2 rounded-full bg-white/70 px-2 py-0.5 text-xs">{pendingCustomerInvoices.length}</span>
             )}
@@ -770,7 +777,13 @@ export default function CustomersPage() {
                       : "Cargando período…"}
                   </p>
                 </div>
-                {admin && <Badge variant="outline">{commissionQuery.data?.salesCount ?? 0} ventas</Badge>}
+                <div className="flex flex-wrap items-center gap-3">
+                  {admin && <Badge variant="outline">{commissionQuery.data?.salesCount ?? 0} ventas</Badge>}
+                  <Button type="button" onClick={previewMonthlySales} disabled={preparingReport}>
+                    <Printer className="h-4 w-4" />
+                    {preparingReport ? "Preparando listado…" : "Imprimir ventas del mes"}
+                  </Button>
+                </div>
               </div>
             </CardHeader>
             <CardContent>
@@ -847,12 +860,22 @@ export default function CustomersPage() {
         )}
 
         {customersTab === "pending-invoices" && (
+          <OutstandingSales
+            customers={customers}
+            onOpen={(customer, saleId) => {
+              setAccountSaleId(saleId);
+              setAccountCustomer(customer);
+            }}
+          />
+        )}
+
+        {customersTab === "arca" && (
           <Card className="border-[rgba(255,179,0,0.32)] bg-[rgba(255,179,0,0.08)]">
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <CardDescription>Atención</CardDescription>
-                  <CardTitle>Facturas pendientes</CardTitle>
+                  <CardTitle>Autorizaciones pendientes de ARCA</CardTitle>
                   <p className="mt-1 text-sm text-[var(--muted)]">
                     Ventas de Clientes que todavía no tienen un comprobante autorizado por ARCA.
                   </p>
@@ -865,7 +888,7 @@ export default function CustomersPage() {
                 <Button variant="outline" onClick={() => operationalSalesQuery.refetch()}>Reintentar consulta</Button>
               ) : !pendingCustomerInvoices.length ? (
                 <div className="rounded-2xl border border-dashed border-[rgba(255,179,0,0.35)] bg-white/70 p-10 text-center">
-                  <p className="font-semibold">No hay facturas pendientes.</p>
+                  <p className="font-semibold">No hay autorizaciones pendientes.</p>
                   <p className="mt-2 text-sm text-[var(--muted)]">Todas las facturas de Clientes autorizadas están al día.</p>
                 </div>
               ) : pendingCustomerInvoices.map((sale) => {
@@ -950,10 +973,10 @@ export default function CustomersPage() {
                     <p className="mt-1 text-xs text-[var(--muted)]">{filteredCustomers.length} de {stats.total} resultados</p>
                   </div>
                 </div>
-                {admin && <Button className="gap-2 bg-[var(--success)] hover:bg-[#325544]" onClick={openCreateCustomerModal}>
+                <Button className="gap-2 bg-[var(--success)] hover:bg-[#325544]" onClick={openCreateCustomerModal}>
                   <UserPlus className="h-4 w-4" />
                   Agregar cliente
-                </Button>}
+                </Button>
               </div>
               <div className={admin ? "grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.45fr)]" : "grid min-w-0 gap-2"}>
                 <div className="relative">
@@ -1195,9 +1218,11 @@ export default function CustomersPage() {
           admin={admin}
           customer={accountCustomer}
           onIssued={previewDeliveryNote}
-          onClose={() => setAccountCustomer(null)}
+          initialSaleId={accountSaleId}
+          onClose={() => { setAccountCustomer(null); setAccountSaleId(undefined); }}
           onNewSale={() => {
             const selectedCustomer = accountCustomer;
+            setAccountSaleId(undefined);
             setAccountCustomer(null);
             openSaleModal(selectedCustomer);
           }}
@@ -1397,7 +1422,7 @@ export default function CustomersPage() {
                 <section className="min-w-0 space-y-3">
                   <Label htmlFor="customer-sale-product-search">Buscar producto</Label>
                   <p className="-mt-2 text-xs text-[var(--muted)]">
-                    {visibleProducts.length} productos Saphirus disponibles
+                    {visibleProducts.length} productos Saphirus encontrados
                   </p>
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
@@ -1414,9 +1439,14 @@ export default function CustomersPage() {
                         <div key={product.id} className="flex items-center justify-between gap-2 border-b p-3 last:border-b-0">
                           <div className="min-w-0">
                             <p className="break-words text-sm font-semibold">{product.name}</p>
-                            <p className="text-xs text-[var(--muted)]">{formatCurrency(product.price)} · {product.stock} en stock{inCart > 0 && ` · ${inCart} en carrito`}</p>
+                            <p className="text-xs text-[var(--muted)]">
+                              {formatCurrency(product.price)} · {product.stock <= 0
+                                ? <span className="font-semibold text-[var(--danger)]">Sin stock</span>
+                                : `${product.stock} en stock`}
+                              {inCart > 0 && ` · ${inCart} en carrito`}
+                            </p>
                           </div>
-                          <Button variant="outline" onClick={() => addProduct(product)} disabled={inCart >= product.stock}
+                          <Button variant="outline" onClick={() => addProduct(product)}
                             aria-label={`Agregar ${product.name}`}><Plus className="h-4 w-4" /> Agregar</Button>
                         </div>
                       );
@@ -1437,6 +1467,11 @@ export default function CustomersPage() {
                             <p className="break-words text-sm font-semibold text-[var(--foreground)]">
                               {item.product.name}
                             </p>
+                            {item.quantity > item.product.stock && (
+                              <p role="status" className="mt-1 text-xs font-semibold text-amber-800">
+                                {item.product.stock <= 0 ? "Sin stock" : "Stock insuficiente"} · Stock registrado: {item.product.stock}
+                              </p>
+                            )}
                             <label className="mt-2 flex max-w-56 items-center gap-2 text-xs text-[var(--muted)]">
                               <span className="shrink-0">Precio unitario</span>
                               <span className="relative min-w-0 flex-1">
@@ -1499,7 +1534,6 @@ export default function CustomersPage() {
                               type="number"
                               inputMode="numeric"
                               min={1}
-                              max={item.product.stock}
                               step={1}
                               value={quantityDrafts[item.product.id] ?? String(item.quantity)}
                               onChange={(event) => setQuantityDrafts((current) => ({
@@ -1529,7 +1563,6 @@ export default function CustomersPage() {
                               variant="ghost"
                               className="h-8 w-8 rounded-xl"
                               aria-label={`Sumar ${item.product.name}`}
-                              disabled={item.quantity >= item.product.stock}
                               onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
                             >
                               <Plus className="h-4 w-4" />
@@ -1637,34 +1670,34 @@ export default function CustomersPage() {
         <ExistingSaleInvoiceDialog saleId={invoiceSaleId} onClose={() => setInvoiceSaleId(null)}
           onIssued={previewDeliveryNote} />
       )}
-      {deliveryPreview && (
-        <Modal label="Vista previa del remito" onClose={() => setDeliveryPreview(null)}>
+      {pdfPreview && (
+        <Modal label={pdfPreview.title} onClose={() => setPdfPreview(null)}>
           <ModalPanel className="flex h-full max-w-5xl flex-col overflow-hidden">
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] p-3 sm:px-5 sm:py-4">
-              <p className="font-semibold">Vista previa del remito</p>
+              <p className="font-semibold">{pdfPreview.title}</p>
               <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" onClick={() => {
                   try {
-                    const frame = deliveryFrameRef.current?.contentWindow;
+                    const frame = pdfFrameRef.current?.contentWindow;
                     if (!frame) throw new Error();
                     frame.focus();
                     frame.print();
                   } catch {
-                    toast.error("No se pudo abrir la impresión. Descargá el remito para imprimirlo.");
+                    toast.error("No se pudo abrir la impresión. Descargá el PDF para imprimirlo.");
                   }
                 }}><Printer className="h-4 w-4" /> Imprimir</Button>
                 <Button type="button" variant="outline" onClick={() => {
                   const link = document.createElement("a");
-                  link.href = deliveryPreview.url;
-                  link.download = deliveryPreview.fileName;
+                  link.href = pdfPreview.url;
+                  link.download = pdfPreview.fileName;
                   document.body.appendChild(link);
                   link.click();
                   link.remove();
                 }}><Download className="h-4 w-4" /> Descargar PDF</Button>
-                <Button type="button" onClick={() => setDeliveryPreview(null)}>Cerrar</Button>
+                <Button type="button" onClick={() => setPdfPreview(null)}>Cerrar</Button>
               </div>
             </div>
-            <iframe ref={deliveryFrameRef} title="Vista previa del remito" src={deliveryPreview.url} className="min-h-0 w-full flex-1 border-0" />
+            <iframe ref={pdfFrameRef} title={pdfPreview.title} src={pdfPreview.url} className="min-h-0 w-full flex-1 border-0" />
           </ModalPanel>
         </Modal>
       )}

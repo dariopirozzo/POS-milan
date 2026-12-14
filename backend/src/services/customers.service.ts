@@ -1,3 +1,4 @@
+import { accountLinks } from './dsi-account';
 import { withHistoricalSaleLines } from './historical-sale-lines';
 import mongoose, { Types } from 'mongoose';
 import { Customer, activeCustomerFilter, type ICustomer } from '../models/Customer';
@@ -83,44 +84,69 @@ async function getSourceProfiles(businessId: string, customers: ICustomer[]) {
   return new Map(docs.map(doc => [Number(doc.dsiId), (doc.legacyDsi ?? {}) as Record<string, unknown>]));
 }
 
-async function getLegacyAccountSummaries(businessId: string, customerIds: number[]) {
-  if (!customerIds.length) return new Map<number, {
-    purchasesCount: number;
-    totalSpent: number;
-    outstandingBalance: number;
-    lastPurchaseAt: Date | null;
-  }>();
+async function getLegacyAccountSales(businessId: string, scope: { customerIds: number[] } | { saleIds: Types.ObjectId[] }) {
+  const filter = 'saleIds' in scope
+    ? { _id: { $in: scope.saleIds } }
+    : { IdEntidad: { $in: scope.customerIds } };
   const owner = new Types.ObjectId(businessId);
   const db = Customer.db.db!;
   const sales = await db.collection('sales').find({
     businessId: owner,
     source: 'dsi',
-    IdEntidad: { $in: customerIds },
+    ...filter,
     Tipo: 'F',
     FechaBaja: null,
-  }).toArray();
+  }, { projection: {
+    IdEntidad: 1, IdMovimiento: 1, Fecha: 1, Numero: 1, ImpTotal: 1, imputaciones: 1, milanReceiptCorrection: 1, 'milanAccountReceipts.amount': 1,
+  } }).toArray();
+  if (!sales.length) return [];
+  const customerIds = [...new Set(sales.map(sale => Number(sale.IdEntidad)))];
   const links = sales.flatMap(record => record.imputaciones ?? []) as Array<{ Tipo: string; IdImputacion: number }>;
   const receiptIds = links.filter(link => link.Tipo === 'P').map(link => link.IdImputacion);
   const creditIds = links.filter(link => link.Tipo === 'C').map(link => link.IdImputacion);
   const [activeReceipts, activeCredits] = await Promise.all([
-    db.collection('receipts').distinct('IdMovimiento', {
+    db.collection('receipts').find({
       businessId: owner,
       source: 'dsi',
       IdEntidad: { $in: customerIds },
       IdMovimiento: { $in: receiptIds },
       FechaBaja: null,
-    }),
-    db.collection('sales').distinct('IdMovimiento', {
+    }, { projection: { IdEntidad: 1, IdMovimiento: 1 } }).toArray(),
+    db.collection('sales').find({
       businessId: owner,
       source: 'dsi',
       IdEntidad: { $in: customerIds },
       IdMovimiento: { $in: creditIds },
       Tipo: 'C',
       FechaBaja: null,
-    }),
+    }, { projection: { IdEntidad: 1, IdMovimiento: 1 } }).toArray(),
   ]);
-  const receiptSet = new Set(activeReceipts);
-  const creditSet = new Set(activeCredits);
+  const receiptSet = new Set(activeReceipts.map(row => String(row.IdEntidad) + ':' + row.IdMovimiento));
+  const creditSet = new Set(activeCredits.map(row => String(row.IdEntidad) + ':' + row.IdMovimiento));
+  return sales.map(sale => {
+    const validPaid = accountLinks(sale)
+      .filter(link => {
+        const key = String(sale.IdEntidad) + ':' + link.IdImputacion;
+        return link.Tipo === 'P' ? receiptSet.has(key) : link.Tipo === 'C' && creditSet.has(key);
+      })
+      .reduce((sum, link) => sum + Number(link.Importe ?? 0), 0);
+    const newPaid = ((sale.milanAccountReceipts ?? []) as Array<{ amount: number }>)
+      .reduce((sum, receipt) => sum + Number(receipt.amount ?? 0), 0);
+    const saleDate = sale.Fecha
+      ? new Date(String(sale.Fecha).length === 10 ? `${sale.Fecha}T12:00:00-03:00` : String(sale.Fecha))
+      : null;
+    const total = Number(sale.ImpTotal ?? 0);
+    const paid = roundAmount(validPaid + newPaid);
+    return {
+      saleId: String(sale._id), customerId: Number(sale.IdEntidad), id: 'dsi-' + sale.IdMovimiento,
+      displayNumber: String(sale.Numero ?? sale.IdMovimiento), saleDate, total, paid,
+      balance: roundAmount(total - paid),
+    };
+  });
+}
+
+async function getLegacyAccountSummaries(businessId: string, customerIds: number[]) {
+  const sales = await getLegacyAccountSales(businessId, { customerIds });
   const summaries = new Map<number, {
     purchasesCount: number;
     totalSpent: number;
@@ -128,24 +154,16 @@ async function getLegacyAccountSummaries(businessId: string, customerIds: number
     lastPurchaseAt: Date | null;
   }>();
   for (const sale of sales) {
-    const customerId = Number(sale.IdEntidad);
+    const { customerId, saleDate } = sale;
     const summary = summaries.get(customerId) ?? {
       purchasesCount: 0,
       totalSpent: 0,
       outstandingBalance: 0,
       lastPurchaseAt: null,
     };
-    const validPaid = ((sale.imputaciones ?? []) as Array<{ Tipo: string; IdImputacion: number; Importe: number }>)
-      .filter(link => link.Tipo === 'P' ? receiptSet.has(link.IdImputacion) : creditSet.has(link.IdImputacion))
-      .reduce((sum, link) => sum + Number(link.Importe ?? 0), 0);
-    const newPaid = ((sale.milanAccountReceipts ?? []) as Array<{ amount: number }>)
-      .reduce((sum, receipt) => sum + Number(receipt.amount ?? 0), 0);
-    const saleDate = sale.Fecha
-      ? new Date(String(sale.Fecha).length === 10 ? `${sale.Fecha}T12:00:00-03:00` : String(sale.Fecha))
-      : null;
     summary.purchasesCount += 1;
-    summary.totalSpent += Number(sale.ImpTotal ?? 0);
-    summary.outstandingBalance += Math.max(0, Number(sale.ImpTotal ?? 0) - validPaid - newPaid);
+    summary.totalSpent += sale.total;
+    summary.outstandingBalance += Math.max(0, sale.balance);
     if (saleDate && (!summary.lastPurchaseAt || saleDate > summary.lastPurchaseAt)) {
       summary.lastPurchaseAt = saleDate;
     }
@@ -155,6 +173,51 @@ async function getLegacyAccountSummaries(businessId: string, customerIds: number
 }
 
 export class CustomersService {
+  async getLegacyPayments(businessId: string, rows: { _id: Types.ObjectId; source?: string }[]) {
+    const ids = rows.filter(row => row.source === 'dsi').map(row => row._id);
+    if (!ids.length) return new Map<string, number>();
+    const sales = await getLegacyAccountSales(businessId, { saleIds: ids });
+    return new Map(sales.map(sale => [sale.saleId, sale.paid]));
+  }
+
+  async listOutstandingSales(businessId: string) {
+    const customers = await Customer.find({ businessId }).select('name dsiId').lean();
+    const names = new Map(customers.map(customer => [String(customer._id), customer.name]));
+    const legacyCustomers = new Map(customers.flatMap(customer =>
+      customer.dsiId == null ? [] : [[customer.dsiId, String(customer._id)] as const],
+    ));
+    const [native, legacy] = await Promise.all([
+      Sale.find({
+        businessId, customerId: { $in: customers.map(customer => customer._id) },
+        initialPayment: { $type: 'number' },
+        source: { $ne: 'dsi' },
+        $or: [{ status: 'completed' }, { status: { $exists: false } }],
+      }).select('customerId ticketNumber createdAt total initialPayment accountReceipts.amount').lean(),
+      getLegacyAccountSales(businessId, { customerIds: [...legacyCustomers.keys()] }),
+    ]);
+    const rows = native.map(sale => {
+      const paid = roundAmount((sale.accountReceipts ?? []).reduce(
+        (sum, receipt) => sum + receipt.amount, sale.initialPayment ?? sale.total,
+      ));
+      return {
+        id: String(sale._id), customerId: String(sale.customerId),
+        displayNumber: String(sale.ticketNumber ?? String(sale._id).slice(-6)),
+        createdAt: sale.createdAt as Date | null, balance: roundAmount(sale.total - paid), hasPayments: paid > 0,
+      };
+    });
+    for (const sale of legacy) {
+      const customerId = legacyCustomers.get(sale.customerId);
+      if (!customerId) continue;
+      rows.push({
+        id: sale.id, customerId, displayNumber: sale.displayNumber, createdAt: sale.saleDate,
+        balance: sale.balance, hasPayments: sale.paid > 0,
+      });
+    }
+    return rows.filter(row => row.balance > 0)
+      .sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0) || a.id.localeCompare(b.id))
+      .map(row => ({ ...row, customerName: names.get(row.customerId) }));
+  }
+
   async recordDsiAccountReceipt(
     businessId: string,
     customerId: string,
@@ -175,7 +238,7 @@ export class CustomersService {
           IdMovimiento: input.movementId,
           Tipo: 'F',
           FechaBaja: null,
-        });
+        }, { session });
         if (!movement) throw new AppError('Venta histórica no encontrada', 404);
 
         const milanReceipts = (movement.milanAccountReceipts ?? []) as Array<{
@@ -196,31 +259,22 @@ export class CustomersService {
           return;
         }
 
-        const links = (movement.imputaciones ?? []) as Array<{ Tipo: string; IdImputacion: number; Importe: number }>;
-        const receiptIds = links.filter(link => link.Tipo === 'P').map(link => link.IdImputacion);
-        const creditIds = links.filter(link => link.Tipo === 'C').map(link => link.IdImputacion);
-        const [activeReceipts, activeCredits] = await Promise.all([
-          db.collection('receipts').distinct('IdMovimiento', {
-            businessId: owner,
-            source: 'dsi',
-            IdEntidad: customer.dsiId,
-            IdMovimiento: { $in: receiptIds },
-            FechaBaja: null,
-          }),
-          db.collection('sales').distinct('IdMovimiento', {
-            businessId: owner,
-            source: 'dsi',
-            IdEntidad: customer.dsiId,
-            IdMovimiento: { $in: creditIds },
-            Tipo: 'C',
-            FechaBaja: null,
-          }),
-        ]);
-        const receiptSet = new Set(activeReceipts);
-        const creditSet = new Set(activeCredits);
-        const historicalPaid = roundAmount(links
-          .filter(link => link.Tipo === 'P' ? receiptSet.has(link.IdImputacion) : creditSet.has(link.IdImputacion))
-          .reduce((sum, link) => sum + Number(link.Importe ?? 0), 0));
+        const links = accountLinks(movement);
+        const activeIds = async (type: 'P' | 'C') => {
+          const ids = links.filter(link => link.Tipo === type).map(link => link.IdImputacion);
+          if (!ids.length) return new Set<number>();
+          const records = await db.collection(type === 'P' ? 'receipts' : 'sales').find({
+            businessId: owner, source: 'dsi', IdEntidad: customer.dsiId,
+            IdMovimiento: { $in: ids }, FechaBaja: null,
+            ...(type === 'C' ? { Tipo: 'C' } : {}),
+          }, { session, projection: { IdMovimiento: 1 } }).toArray();
+          return new Set(records.map(row => row.IdMovimiento));
+        };
+        const receiptSet = await activeIds('P');
+        const creditSet = await activeIds('C');
+        const active = links.filter(link => link.Tipo === 'P'
+          ? receiptSet.has(link.IdImputacion) : link.Tipo === 'C' && creditSet.has(link.IdImputacion));
+        const historicalPaid = roundAmount(active.reduce((sum, link) => sum + Number(link.Importe ?? 0), 0));
         const milanPaid = milanReceipts.reduce(
           (sum: number, receipt) => sum + Number(receipt.amount ?? 0),
           0,
@@ -278,6 +332,7 @@ export class CustomersService {
             $match: {
               businessId: new Types.ObjectId(businessId),
               customerId: { $in: customerIds },
+              source: { $ne: 'dsi' },
               $or: [{ status: 'completed' }, { status: { $exists: false } }],
             },
           },
@@ -364,6 +419,7 @@ export class CustomersService {
         $match: {
           businessId: new Types.ObjectId(businessId),
           customerId: new Types.ObjectId(customerId),
+          source: { $ne: 'dsi' },
           $or: [{ status: 'completed' }, { status: { $exists: false } }],
         },
       },

@@ -1,3 +1,4 @@
+import { accountLinks } from '../services/dsi-account';
 import { withHistoricalSaleLines } from '../services/historical-sale-lines';
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
@@ -35,34 +36,68 @@ export const listCustomers = asyncHandler(async (req: Request, res: Response) =>
   res.json(req.user?.role === 'employee' ? result.map(employeeCustomer) : result);
 });
 
+export const getOutstandingSales = asyncHandler(async (req: Request, res: Response) => {
+  const sales = await customersService.listOutstandingSales(assertUserBusiness(req));
+  res.set('Cache-Control', 'no-store').json(sales);
+});
+
 const customerSaleOrigin = [
   { salesOrigin: 'customers' },
   { salesOrigin: { $exists: false }, salesPointCode: '012' },
   { salesOrigin: { $exists: false }, salesPointCode: { $exists: false }, customerId: { $type: 'objectId' } },
 ];
 
+function currentCustomerMonth(businessId: string) {
+  const now = new Date();
+  const to = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(now);
+  const from = to.slice(0, 8) + '01';
+  const filter = {
+    businessId, status: 'completed', $or: customerSaleOrigin,
+    createdAt: { $gte: new Date(`${from}T00:00:00-03:00`), $lte: now },
+  };
+  return { from, to, filter };
+}
+
+// The print action has a fixed period and a separate projection from the seller's on-screen list.
+export const getMonthlySalesPrint = asyncHandler(async (req: Request, res: Response) => {
+  const { from, to, filter } = currentCustomerMonth(assertUserBusiness(req));
+  const rows = await Sale.find(filter)
+    .select('createdAt ticketNumber salesPointCode customerSnapshot.name total paymentMethod initialPayment fiscalInvoice.pointOfSale fiscalInvoice.voucherNumber')
+    .sort({ createdAt: 1, _id: 1 }).lean();
+  res.set('Cache-Control', 'no-store').json({
+    from, to,
+    sales: rows.map(row => ({
+      createdAt: row.createdAt,
+      ticketNumber: row.ticketNumber ?? null,
+      salesPoint: row.salesPointCode ?? '012',
+      invoicePoint: row.fiscalInvoice?.pointOfSale ?? null,
+      invoiceNumber: row.fiscalInvoice?.voucherNumber ?? null,
+      name: row.customerSnapshot?.name ?? 'Cliente',
+      total: row.total,
+      method: row.initialPayment === 0 ? 'account' : row.paymentMethod,
+    })),
+  });
+});
+
 export const getCustomerOperationalSales = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
-  const today = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date());
-  const from = today.slice(0, 8) + '01';
+  const { from, to: today, filter } = currentCustomerMonth(businessId);
   const [monthly, pending] = await Promise.all([
-    Sale.find({
-      businessId, status: 'completed', $or: customerSaleOrigin,
-      createdAt: { $gte: new Date(`${from}T00:00:00-03:00`), $lte: new Date(`${today}T23:59:59.999-03:00`) },
-    }).select('customerId customerSnapshot.name createdAt ticketNumber total initialPayment accountReceipts.amount invoiceType fiscalInvoice.voucherType fiscalInvoice.voucherNumber').sort({ createdAt: -1, _id: -1 }).lean(),
+    Sale.find(filter).select('source customerId customerSnapshot.name createdAt ticketNumber total initialPayment accountReceipts.amount invoiceType fiscalInvoice.voucherType fiscalInvoice.voucherNumber').sort({ createdAt: -1, _id: -1 }).lean(),
     Sale.find({
       businessId, source: { $ne: 'dsi' }, status: { $ne: 'cancelled' }, $or: customerSaleOrigin,
       billingStatus: 'pending', invoiceType: 'fiscal_ticket',
     }).select('customerId customerSnapshot.name createdAt status').sort({ createdAt: -1, _id: -1 }).lean(),
   ]);
+  const legacyPayments = await customersService.getLegacyPayments(businessId, monthly);
   res.json({
     from, to: today,
     sales: monthly.map(sale => ({
       id: String(sale._id), customerId: String(sale.customerId), customerName: sale.customerSnapshot?.name ?? 'Cliente',
       createdAt: sale.createdAt, ticketNumber: sale.ticketNumber ?? null,
-      balance: roundAmount(sale.total - (sale.accountReceipts ?? []).reduce((sum, receipt) => sum + receipt.amount, sale.initialPayment ?? sale.total)),
+      balance: roundAmount(sale.total - (legacyPayments.get(String(sale._id)) ?? (sale.accountReceipts ?? []).reduce((sum, receipt) => sum + receipt.amount, sale.initialPayment ?? sale.total))),
       invoiceType: sale.invoiceType ?? 'consumer_final', voucherType: sale.fiscalInvoice?.voucherType ?? null,
       voucherNumber: sale.fiscalInvoice?.voucherNumber ?? null,
     })),
@@ -121,11 +156,12 @@ export const getCustomerSalesCommission = asyncHandler(async (req: Request, res:
       $lte: new Date(`${toDate}T23:59:59.999-03:00`),
     },
   }).select(
-    '_id customerId customerSnapshot total initialPayment accountReceipts createdAt ticketNumber invoiceType billingStatus fiscalInvoice',
+    '_id source customerId customerSnapshot total initialPayment accountReceipts createdAt ticketNumber invoiceType billingStatus fiscalInvoice',
   ).sort({ createdAt: -1, _id: -1 }).lean();
+  const legacyPayments = await customersService.getLegacyPayments(businessId, saleRows);
   const sales = saleRows.map(sale => {
     const receipts = sale.accountReceipts ?? [];
-    const paid = roundAmount(receipts.reduce((sum, receipt) => sum + receipt.amount, sale.initialPayment ?? sale.total));
+    const paid = legacyPayments.get(String(sale._id)) ?? roundAmount(receipts.reduce((sum, receipt) => sum + receipt.amount, sale.initialPayment ?? sale.total));
     return {
       id: String(sale._id),
       customerId: String(sale.customerId),
@@ -196,7 +232,7 @@ export const getCustomerDsiHistory = asyncHandler(async (req: Request, res: Resp
 export const getCustomerAccount = asyncHandler(async (req: Request, res: Response) => {
   const businessId = assertUserBusiness(req);
   const rows = await Sale.find({
-    businessId, customerId: req.params.id,
+    businessId, customerId: req.params.id, source: { $ne: 'dsi' },
     $or: [{ status: 'completed' }, { status: { $exists: false } }],
   }).select('_id total initialPayment accountReceipts createdAt ticketNumber invoiceType billingStatus fiscalInvoice').sort({ createdAt: -1, _id: -1 }).lean();
   const nativeItems = rows.map(row => {
@@ -265,8 +301,8 @@ export const getCustomerAccount = asyncHandler(async (req: Request, res: Respons
   const activeReceiptSet = new Map(activeDsiReceipts.map(record => [Number(record.IdMovimiento), record.Fecha]));
   const activeCreditSet = new Map(activeDsiCredits.map(record => [Number(record.IdMovimiento), record.Fecha]));
   const historicalItems = dsiSales.map(record => {
-    const historicalLinks = ((record.imputaciones ?? []) as Array<{ Tipo: string; IdImputacion: number; Importe: number }>)
-      .filter(link => link.Tipo === 'P' ? activeReceiptSet.has(link.IdImputacion) : activeCreditSet.has(link.IdImputacion));
+    const historicalLinks = accountLinks(record)
+      .filter(link => link.Tipo === 'P' ? activeReceiptSet.has(link.IdImputacion) : link.Tipo === 'C' && activeCreditSet.has(link.IdImputacion));
     const historicalReceipts = historicalLinks.map(link => ({
       reference: `dsi-${link.Tipo}-${link.IdImputacion}`,
       method: 'legacy',
@@ -282,6 +318,7 @@ export const getCustomerAccount = asyncHandler(async (req: Request, res: Respons
       id: `dsi-${record.IdMovimiento}`,
       source: 'dsi',
       sourceId: String(record.IdMovimiento),
+      correctedReceiptId: record.milanReceiptCorrection?.receiptId,
       sortDate: record.Fecha,
       createdAt: `${record.Fecha}T12:00:00-03:00`,
       ticketNumber: null,

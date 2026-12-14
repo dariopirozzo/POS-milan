@@ -381,6 +381,8 @@ export default function ProductsPage() {
             </div>
 
             <ProductForm
+              catalog={products}
+              productId={scannerModal.mode === "edit" ? scannerModal.product.id : undefined}
               key={`${scannerModal.mode}-${scannerModal.mode === "edit" ? scannerModal.product.id : scannerModal.barcode}`}
               mode={scannerModal.mode}
               initialValues={

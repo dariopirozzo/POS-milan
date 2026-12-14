@@ -5,7 +5,7 @@ import { SupplierSelect } from "@/components/products/supplier-select";
 
 import { useProductCategories } from "@/lib/hooks/use-products";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
@@ -19,10 +19,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import type { CreateProductInput, VatTreatment } from "@/lib/api";
+import type { CreateProductInput, Product, VatTreatment } from "@/lib/api";
 import { generateProductBarcode } from "@/lib/api/products";
 
 type ProductFormProps = {
+  catalog?: Product[];
+  productId?: string;
   onSubmit: (payload: CreateProductInput) => Promise<void>;
   isLoading?: boolean;
   initialValues?: CreateProductInput;
@@ -47,6 +49,8 @@ const INITIAL_VALUES: CreateProductInput = {
 };
 
 export function ProductForm({
+  catalog,
+  productId,
   onSubmit,
   isLoading,
   initialValues,
@@ -59,6 +63,19 @@ export function ProductForm({
     profitPercentage: initialValues.profitPercentage ?? (initialValues.cost > 0 ? ((initialValues.price - initialValues.cost) / initialValues.cost) * 100 : 0),
   } : INITIAL_VALUES;
   const [values, setValues] = useState<CreateProductInput>(normalizedInitial);
+  const barcodeOwners = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const product of catalog ?? []) {
+      if (product.id === productId) continue;
+      for (const code of [product.barcode, ...(product.alternateBarcodes ?? [])]) {
+        if (code) owners.set(code, product.name);
+      }
+    }
+    return owners;
+  }, [catalog, productId]);
+  const conflicts = [values.barcode ?? "", ...(values.alternateBarcodes ?? [])]
+    .map(code => code.replace(/\s+/g, ""))
+    .filter(code => barcodeOwners.has(code));
   const [eanDraft, setEanDraft] = useState("");
   const [currentStockDraft, setCurrentStockDraft] = useState(String(normalizedInitial.stock));
   const [stockAdjustment, setStockAdjustment] = useState("0");
@@ -71,10 +88,10 @@ export function ProductForm({
       alternateBarcodes: previous.alternateBarcodes?.filter((code) => code !== barcode),
     })),
   });
-  const admin = useRole() === "admin";
   const isEditMode = mode === "edit";
+  const showProfitPercentage = useRole() === "admin" || isEditMode;
   const updatedAtDate = updatedAt ? new Date(updatedAt) : null;
-  const salePrice = !admin ? values.price : initialValues && isEditMode && values.cost === initialValues.cost &&
+  const salePrice = !showProfitPercentage ? values.price : initialValues && isEditMode && values.cost === initialValues.cost &&
     (values.cost === 0 || values.profitPercentage === normalizedInitial.profitPercentage)
     ? initialValues.price
     : Number((values.cost * (1 + values.profitPercentage / 100)).toFixed(2));
@@ -198,13 +215,20 @@ export function ProductForm({
                   {(values.alternateBarcodes ?? []).length} cargados · sin límite
                 </span>
               </div>
+              {conflicts.length > 0 && (
+                <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+                  <p className="font-semibold">Estos códigos ya figuran en otros productos</p>
+                  {conflicts.map(code => <p key={code}>{code} · {barcodeOwners.get(code)}</p>)}
+                  <p>Revisá el código principal o quitá los alternativos marcados con × para guardar el resto.</p>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 {(values.alternateBarcodes ?? []).map((code) => (
                   <button
                     key={code}
                     type="button"
                     aria-label={`Quitar código de barras ${code}`}
-                    className="rounded-full border border-[var(--border)] px-3 py-1 text-sm"
+                    className={`rounded-full border px-3 py-1 text-sm ${barcodeOwners.has(code) ? "border-red-400 bg-red-50 text-red-900" : "border-[var(--border)]"}`}
                     onClick={() => handleChange("alternateBarcodes", values.alternateBarcodes?.filter((item) => item !== code))}
                   >
                     {code} ×
@@ -249,7 +273,7 @@ export function ProductForm({
             </div>
 
             <div className="space-y-2">
-              {admin ? <>
+              {showProfitPercentage ? <>
               <Label htmlFor="profitPercentage">Porcentaje de ganancia (%)</Label>
               <Input
                 id="profitPercentage"

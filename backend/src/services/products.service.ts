@@ -85,7 +85,9 @@ async function normalizeAndValidateBarcodes(
   if (codes.length) {
     const conflict = await productRepository.findByAnyBarcode(businessId, codes, excludeId, session);
     if (conflict) {
-      throw new AppError(`El EAN ya está en uso en el producto "${conflict.name}"`, 409);
+      const assigned = new Set([conflict.barcode, ...(conflict.alternateBarcodes ?? [])]);
+      const code = codes.find(value => assigned.has(value));
+      throw new AppError(`El código ${code} ya está asignado a "${conflict.name}". Quitalo de esta ficha para guardar los demás.`, 409);
     }
   }
 

@@ -82,7 +82,9 @@ export function CustomerAccount({
   onClose,
   onNewSale,
   onIssued,
+  initialSaleId,
 }: {
+  initialSaleId?: string;
   onIssued: (sale: SaleDetail) => Promise<void>;
   admin: boolean;
   customer: Customer;
@@ -91,7 +93,7 @@ export function CustomerAccount({
 }) {
   const client = useQueryClient();
   const [invoiceSaleId, setInvoiceSaleId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "outstanding" | "paid">("all");
+  const [filter, setFilter] = useState<"all" | "outstanding" | "paid">(initialSaleId ? "outstanding" : "all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const dateFormatter = useMemo(() => new Intl.DateTimeFormat("en-CA", {
@@ -100,7 +102,7 @@ export function CustomerAccount({
     month: "2-digit",
     day: "2-digit",
   }), []);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(initialSaleId ?? null);
   const [selected, setSelected] = useState<string>();
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<SinglePaymentMethod>("cash");
@@ -147,6 +149,9 @@ export function CustomerAccount({
   const visibleSales = dateFilteredSales.filter(sale =>
     filter === "all" || (filter === "outstanding" ? sale.balance > 0 : sale.balance === 0),
   );
+  // Keep the requested sale at the top even when it is several months old.
+  const focusIndex = initialSaleId ? visibleSales.findIndex(sale => sale.id === initialSaleId) : -1;
+  if (focusIndex > 0) visibleSales.unshift(...visibleSales.splice(focusIndex, 1));
   const hasDateFilter = Boolean(dateFrom || dateTo);
 
   const startReceipt = (sale: AccountSale) => {

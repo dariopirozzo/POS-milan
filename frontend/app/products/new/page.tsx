@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { ApiError } from "@/lib/api/client";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -26,8 +27,9 @@ export default function NewProductPage() {
             await createProduct.mutateAsync(values);
             toast.success("Producto creado");
             router.push("/products");
-          } catch {
-            toast.error("No se pudo crear el producto");
+          } catch (error) {
+            toast.error(error instanceof ApiError && error.status === 409
+              ? error.message : "No se pudo crear el producto", { duration: 10000 });
           }
         }}
       />

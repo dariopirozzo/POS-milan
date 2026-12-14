@@ -2,6 +2,7 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { useMemo } from "react";
+import { ApiError } from "@/lib/api/client";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -66,6 +67,8 @@ export default function EditProductPage() {
         <ProductForm
           key={product.id}
           mode="edit"
+          catalog={products}
+          productId={product.id}
           initialValues={productFormValues}
           updatedAt={product.updatedAt}
           isLoading={updateProduct.isPending}
@@ -77,8 +80,11 @@ export default function EditProductPage() {
               });
               toast.success("Producto actualizado");
               router.push("/products");
-            } catch {
-              toast.error("No se pudo actualizar el producto");
+            } catch (error) {
+              toast.error(error instanceof ApiError && error.status === 409
+                ? error.message : error instanceof ApiError && error.status === 403
+                  ? "Tu usuario no tiene permiso para guardar estos cambios. Actualizá la página y revisá tu sesión."
+                  : "No se pudo actualizar el producto", { duration: 10000 });
             }
           }}
         />

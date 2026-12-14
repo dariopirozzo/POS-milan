@@ -69,7 +69,7 @@ export default function SuppliersPage() {
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5" /> Proveedores</CardTitle>
-          {admin && <Button onClick={() => open()}><Plus className="h-4 w-4" /> Nuevo proveedor</Button>}
+          <Button onClick={() => open()}><Plus className="h-4 w-4" /> Nuevo proveedor</Button>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="relative max-w-md"><Search className="absolute left-3 top-3 h-4 w-4 text-[var(--muted)]" /><Input className="pl-9" placeholder="Buscar por nombre, documento o teléfono" value={search} onChange={event => setSearch(event.target.value)} /></div>

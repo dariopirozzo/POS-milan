@@ -9,6 +9,8 @@ import {
   getCustomerAccount,
   getCustomerSalesCommission,
   getCustomerOperationalSales,
+  getMonthlySalesPrint,
+  getOutstandingSales,
   reprintCustomerHistoricalSale,
   recordCustomerAccountReceipt,
   listCustomers,
@@ -76,6 +78,8 @@ const updateCustomerSchema = z.object({
 router.use(authMiddleware);
 
 router.get('/', validate(listCustomersSchema), listCustomers);
+router.get('/outstanding-sales', getOutstandingSales);
+router.get('/monthly-sales-print', getMonthlySalesPrint);
 router.get('/operational-sales', getCustomerOperationalSales);
 router.get('/commission', validate(z.object({
   body: z.object({}),

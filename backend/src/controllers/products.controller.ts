@@ -14,9 +14,9 @@ function assertUserBusiness(req: Request) {
 
 function operationalProduct(product: { toObject?: () => Record<string, unknown> } & object) {
   const data = { ...(product.toObject ? product.toObject() : product) } as Record<string, unknown>;
-  const { _id, name, barcode, alternateBarcodes, category, supplier, supplierId, cost, price, stock,
+  const { _id, name, barcode, alternateBarcodes, category, supplier, supplierId, cost, price, profitPercentage, stock,
     minimumStock, vatTreatment, createdAt, updatedAt } = data;
-  return { _id, name, barcode, alternateBarcodes, category, supplier, supplierId, cost, price, stock,
+  return { _id, name, barcode, alternateBarcodes, category, supplier, supplierId, cost, price, profitPercentage, stock,
     minimumStock, vatTreatment, createdAt, updatedAt };
 }
 

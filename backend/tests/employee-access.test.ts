@@ -88,12 +88,29 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   const fields = { name: 'Perfume', category: 'Fragancias', cost: 10, price: 17, stock: 10, minimumStock: 0 };
   await call('/products', 'POST', { ...fields, profitPercentage: 90 }, seller, 403);
   const product = await call('/products', 'POST', fields, seller, 201);
-  assert.equal(product.profitPercentage, undefined);
+  assert.equal(product.profitPercentage, 70);
+  const productPath = '/products/' + product._id;
+  await call(productPath, 'DELETE', undefined, seller, 403);
+  const codes = Array.from({ length: 150 }, (_, i) => String(7798184680000 + i));
+  const withCodes = await call(productPath, 'PUT', { ...fields, profitPercentage: 70, alternateBarcodes: codes });
+  assert.deepEqual(withCodes.alternateBarcodes, codes);
+  const conflict = await call('/products', 'POST', { ...fields, name: 'Otro', barcode: codes[89] }, seller, 409);
+  assert.ok(conflict.message.includes(codes[89]));
+  assert.ok(conflict.message.includes('Perfume'));
+  for (const token of [seller, admin]) {
+    const updated = await call(productPath, 'PUT', { cost: 12, profitPercentage: 50, stock: 11 }, token);
+    assert.equal(updated.profitPercentage, 50);
+    assert.equal(updated.price, 18);
+    assert.equal(updated.stock, 11);
+    await call(productPath, 'PUT', { ...fields, profitPercentage: 70 }, token);
+  }
   const edited = await call('/products/' + product._id, 'PUT', { price: 20, cost: 12 });
   assert.equal(edited.price, 20);
-  assert.equal((await call('/products')).items[0].profitPercentage, undefined);
+  assert.equal((await call('/products')).items[0].profitPercentage, 67);
   assert.equal((await call('/products', 'GET', undefined, admin)).items[0].profitPercentage, 67);
-  const supplier = await Supplier.create({ name: 'Distribuidor', businessId: id });
+  const supplier = await call('/suppliers', 'POST', { name: 'Distribuidor' }, seller, 201);
+  assert.ok(await Supplier.exists({ _id: supplier.id, businessId: id }));
+  await call('/suppliers/' + supplier.id, 'PUT', { name: 'Otro' }, seller, 403);
   const purchase = await call('/purchases', 'POST', { supplierId: supplier.id, invoiceNumber: 'A-1',
     items: [{ productId: product._id, quantity: 1, cost: 12 }] }, seller, 201);
   await call('/purchases/' + purchase.purchase._id + '/payment-order?source=local', 'POST', {});
@@ -101,7 +118,10 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   const cash = await call('/cash-register/open', 'POST', { openingCash: 50 }, seller, 201);
   assert.deepEqual(Object.keys(cash).sort(), ['id', 'status']);
   assert.deepEqual(await call('/cash-register'), { currentSession: cash });
-  const customer = await Customer.create({ businessId: id, name: 'Cliente', dsiId: 28 });
+  const createdCustomer = await call('/customers', 'POST', { name: 'Cliente' }, seller, 201);
+  const customer = await Customer.findOneAndUpdate(
+    { _id: createdCustomer.id, businessId: id }, { $set: { dsiId: 28 } }, { new: true },
+  ).orFail();
   const result = await call('/sales', 'POST', { customerId: customer.id, initialPayment: 5, paymentMethod: 'cash',
     printRequested: true, items: [{ productId: product._id, quantity: 1, price: 20 }] }, seller, 201);
   const saleId = result.sale.id;
@@ -144,6 +164,26 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   assert.equal(monthRow.paid, undefined);
   assert.equal(month.commission, undefined);
 
+  const printPath = '/customers/monthly-sales-print';
+  const report = await call(printPath);
+  assert.equal(report.from, month.to.slice(0, 8) + '01');
+  assert.equal(report.to, month.to);
+  assert.equal(report.sales.length, 1);
+  assert.equal(report.sales[0].total, 20);
+  assert.equal(report.sales[0].name, customer.name);
+  assert.deepEqual(await call(printPath, 'GET', undefined, admin), report);
+  assert.deepEqual((await call(printPath, 'GET', undefined, await accountToken(new Types.ObjectId(), 'employee'))).sales, []);
+  for (const field of ['commission', 'initialPayment', 'paymentBreakdown', 'accountReceipts', 'fiscalInvoice']) {
+    assert.equal(report.sales[0][field], undefined);
+  }
+  const outstanding = '/customers/outstanding-sales';
+  const debts = await call(outstanding);
+  assert.equal(debts.length, 1);
+  assert.equal(debts[0].id, saleId);
+  assert.equal(debts[0].balance, 15);
+  assert.equal(debts[0].hasPayments, true);
+  assert.deepEqual(await call(outstanding, 'GET', undefined, admin), debts);
+  for (const field of ['total', 'paid', 'initialPayment', 'receipts', 'items']) assert.equal(debts[0][field], undefined);
   const [balance] = await call('/customers/' + customer.id + '/account');
   assert.equal(balance.balance, 15);
   for (const field of ['total', 'paid', 'initialPayment', 'receipts']) assert.equal(balance[field], undefined);
@@ -153,6 +193,7 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   }, seller, 204);
   const [paidSale] = await call('/customers/' + customer.id + '/account');
   assert.equal(paidSale.balance, 0);
+  assert.deepEqual(await call(outstanding), []);
   assert.equal(paidSale.hasPayments, true);
 
   await Sale.collection.insertOne({
@@ -161,7 +202,31 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
       { Renglon: 1, CodArticulo: '010', Descripcion: 'Artículo histórico', Cantidad: 2, ImpUnitario: 60, ImpNeto: 120 },
     ],
   });
-  const history = (await call('/customers/' + customer.id + '/account')).find((row: { id: string }) => row.id === 'dsi-31');
+  // Migrated DSI rows also carry Milan fields, but their payments are linked by movement.
+  await Sale.collection.updateOne({ IdMovimiento: 31 }, { $set: {
+    customerId: customer._id, status: 'completed', total: 120, initialPayment: 0, createdAt: new Date(),
+    imputaciones: [{ Tipo: 'P', IdImputacion: 32, Importe: 120 }],
+  } });
+  await Sale.db.db!.collection('receipts').insertOne({
+    businessId: business._id, source: 'dsi', IdEntidad: 28, IdMovimiento: 32, Fecha: '2025-01-03',
+  });
+  const account = await call('/customers/' + customer.id + '/account');
+  assert.equal(account.length, 2);
+  assert.deepEqual(await call(outstanding), []);
+  assert.equal((await call('/customers'))[0].outstandingBalance, 0);
+  const summary = await call('/customers/' + customer.id, 'GET', undefined, admin);
+  assert.equal(summary.outstandingBalance, 0);
+  assert.equal(summary.purchasesCount, 2);
+  const monthly = await call('/customers/operational-sales');
+  assert.deepEqual(monthly.sales.map((row: { balance: number }) => row.balance), [0, 0]);
+  const commission = await call('/customers/commission', 'GET', undefined, admin);
+  assert.equal(commission.salesTotal, 140);
+  assert.equal(commission.sales.find((row: { total: number }) => row.total === 120).paid, 120);
+  await call('/customers/' + customer.id + '/account-receipts', 'POST', {
+    source: 'dsi', sourceId: '31', reference: randomUUID(), method: 'cash', amount: 120,
+  }, seller, 400);
+  const history = account.find((row: { id: string }) => row.id === 'dsi-31');
+  assert.equal(history.balance, 0);
   assert.deepEqual(history.items, [{ name: 'Artículo histórico', quantity: 2 }]);
   assert.equal(history.total, undefined);
   assert.ok(!(await call(historyUrl)).items.some((row: { id: string }) => row.id === 'historico-31'));
@@ -169,6 +234,23 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   const doc = await call('/customers/' + customer.id + '/account/31/reprint', 'POST', {});
   assert.equal(doc.sale.total, 120);
   await call('/customers/' + fakeId + '/account/31/reprint', 'POST', {}, seller, 404);
+  await Sale.collection.updateOne({ IdMovimiento: 31 }, {
+    $set: { milanReceiptCorrection: { receiptId: 32, originalAmount: 120 } },
+  });
+  const reopenedAccount = await call('/customers/' + customer.id + '/account');
+  const collectible = reopenedAccount.find((row: { id: string }) => row.id === 'dsi-31');
+  assert.equal(collectible.balance, 120);
+  assert.equal(collectible.source, 'dsi');
+  assert.equal(collectible.sourceId, '31');
+  assert.equal((await call('/customers'))[0].outstandingBalance, 120);
+  const [oldDebt] = await call(outstanding);
+  assert.equal(oldDebt.id, 'dsi-31');
+  assert.equal(oldDebt.balance, 120);
+  assert.equal(oldDebt.hasPayments, false);
+  const partial = { source: 'dsi', sourceId: '31', reference: randomUUID(), method: 'transfer', amount: 30 };
+  await call('/customers/' + customer.id + '/account-receipts', 'POST', partial, seller, 204);
+  await call('/customers/' + customer.id + '/account-receipts', 'POST', partial, seller, 204);
+  assert.deepEqual((await call(outstanding)).map((row: { balance: number }) => row.balance), [90]);
   await call('/cash-register/' + cash.id + '/close', 'POST', {}, seller, 400);
   assert.deepEqual(await call('/cash-register/' + cash.id + '/close', 'POST', { actualCash: 70 }), { id: cash.id, status: 'closed' });
   assert.ok((await call('/cash-register/closures/' + cash.id, 'GET', undefined, admin)).closureTicketPayload);
@@ -230,6 +312,22 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   assert.equal(sameDevice.browserName, 'Caja 1');
   await call('/auth/logout', 'POST', {}, reopened.token, 204);
   await call('/auth/logout', 'POST', {}, other.token, 204);
+
+  await Sale.collection.updateOne({ businessId: business._id, IdMovimiento: 31 }, {
+    $set: { imputaciones: [{ Tipo: 'C', IdImputacion: 99, Importe: 10 }] },
+  });
+  await Sale.collection.insertOne({ businessId: business._id, source: 'dsi', IdEntidad: 28, IdMovimiento: 99, Tipo: 'C', FechaBaja: null });
+  const testSale = { businessId: business._id, customerId: customer._id, total: 55, initialPayment: 0, createdAt: new Date('2024-01-01') };
+  await Sale.collection.insertMany([
+    { ...testSale, status: 'completed' }, { ...testSale, status: 'pending_billing' },
+    { ...testSale, status: 'cancelled' }, { ...testSale, status: 'completed', businessId: new Types.ObjectId() },
+    { ...testSale, status: 'completed', initialPayment: 55 },
+    { ...testSale, status: 'completed', accountReceipts: [{ amount: 60 }] },
+  ]);
+  const pending = await call(outstanding);
+  assert.deepEqual(pending.map((row: { balance: number }) => row.balance), [55, 80]);
+  assert.equal(pending[0].hasPayments, false);
+  assert.equal(pending[1].hasPayments, true);
 
   const password = randomUUID();
   const credentials = { identifier: email, password };

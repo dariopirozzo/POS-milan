@@ -166,7 +166,7 @@ export class ProductRepository {
       businessId,
       ...(excludeId && { _id: { $ne: excludeId } }),
       $or: [{ barcode: { $in: codes } }, { alternateBarcodes: { $in: codes } }],
-    }).select('name').session(session ?? null);
+    }).select('name barcode alternateBarcodes').session(session ?? null);
   }
 
   async updateByIdAndBusiness(productId: string, businessId: string, data: UpdateProductData, session?: ClientSession) {

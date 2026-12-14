@@ -97,7 +97,7 @@ function toBackendProductPayload(payload: Partial<CreateProductInput>) {
     alternateBarcodes: payload.alternateBarcodes?.map((code) => code.trim()).filter(Boolean),
     category: payload.category,
     cost: payload.cost,
-    profitPercentage: getStoredAuthSession()?.user.role === "admin" ? payload.profitPercentage : undefined,
+    profitPercentage: payload.profitPercentage,
     price: payload.price,
     stock: payload.stock,
     supplier: payload.supplier?.trim(),
@@ -251,6 +251,7 @@ export async function createProduct(payload: CreateProductInput) {
     method: "POST",
     body: {
       ...toBackendProductPayload(payload),
+      profitPercentage: getStoredAuthSession()?.user.role === "admin" ? payload.profitPercentage : undefined,
       vatTreatment: payload.vatTreatment ?? 21,
     },
   });
