@@ -73,21 +73,16 @@ test('proveedores y compras están aislados y una compra actualiza el catálogo'
   assert.equal((await request('/purchases', 'POST', { ...payload, supplierId: other.id })).status, 404);
   assert.equal(await Purchase.countDocuments(), 1);
 
-  await mongoose.connection.db!.collection('dsi_proveedores').insertMany([
-    { businessId, Id: 25, Nombre: 'Proveedor histórico' },
-    { businessId: otherBusiness, Id: 25, Nombre: 'Otro comercio' },
-  ]);
-  await mongoose.connection.db!.collection('dsi_productos').insertMany([
-    { businessId, CodArticulo: '02202', Descripcion: 'Detergente suelto' },
-    { businessId: otherBusiness, CodArticulo: '02202', Descripcion: 'Otro producto' },
-  ]);
-  await mongoose.connection.db!.collection('dsi_compras').insertMany([
-    { businessId, IdMovimiento: 10, IdEntidad: 25, Fecha: '2026-01-10', Numero: '001', Tipo: 'F', ImpTotal: 24, detalle: [
+  await Supplier.updateOne({ _id: supplier._id }, { dsiId: 25, name: 'Proveedor histórico' });
+  await Supplier.updateOne({ _id: other._id }, { dsiId: 25 });
+  await Product.collection.updateOne({ _id: product._id }, { $set: { dsiId: 2202 } });
+  await Purchase.collection.insertMany([
+    { businessId, source: 'dsi', IdMovimiento: 10, IdEntidad: 25, Fecha: '2026-01-10', Numero: '001', Tipo: 'F', ImpTotal: 24, detalle: [
       { Renglon: 1, CodArticulo: '02202', Cantidad: 3 },
       { Renglon: 2, CodArticulo: '02202', Descripcion: 'Nombre del comprobante', Cantidad: 1 },
       { Renglon: 3, CodArticulo: 'desconocido', Cantidad: 1 },
     ] },
-    { businessId: otherBusiness, IdMovimiento: 11, IdEntidad: 25, Fecha: '2026-01-11', ImpTotal: 100 },
+    { businessId: otherBusiness, source: 'dsi', Tipo: 'F', IdMovimiento: 11, IdEntidad: 25, Fecha: '2026-01-11', ImpTotal: 100 },
   ]);
   const history = await request('/purchases?source=dsi&page=1');
   assert.equal(history.body.total, 1);
@@ -99,11 +94,11 @@ test('proveedores y compras están aislados y una compra actualiza el catálogo'
   assert.equal(detail[2].Descripcion, undefined);
   assert.equal((await request('/purchases/11?source=dsi')).status, 404);
 
-  await Supplier.updateOne({ _id: supplier._id }, { dsiId: 25 });
+  await Supplier.updateOne({ _id: supplier._id }, { name: 'Proveedor editado' });
   await Purchase.collection.updateOne({ _id: new Types.ObjectId(created.body.purchase._id) }, { $set: { createdAt: new Date('2026-01-10T18:00:00Z') } });
-  await mongoose.connection.db!.collection('dsi_compras').insertMany(
+  await Purchase.collection.insertMany(
     Array.from({ length: 25 }, (_, index) => ({
-      businessId, IdMovimiento: 100 + index, IdEntidad: 25, Tipo: 'F', Fecha: '2026-01-11', ImpTotal: 1,
+      businessId, source: 'dsi', IdMovimiento: 100 + index, IdEntidad: 25, Tipo: 'F', Fecha: '2026-01-11', ImpTotal: 1,
     })),
   );
   const firstPage = await request('/purchases?page=1');
@@ -138,11 +133,11 @@ test('proveedores y compras están aislados y una compra actualiza el catálogo'
   const foreignPurchase = await Purchase.create({ businessId: otherBusiness, supplier: 'Otro', total: 10 });
   assert.equal((await request(`/purchases/${foreignPurchase.id}/payment-order?source=local`, 'POST', {})).status, 404);
 
-  await mongoose.connection.db!.collection('dsi_compras').insertOne({
-    businessId, IdMovimiento: 12, IdEntidad: 25, Tipo: 'P', Numero: 'OP-1', Fecha: '2026-01-12', ImpTotal: 24,
+  await Purchase.collection.insertOne({
+    businessId, source: 'dsi', IdMovimiento: 12, IdEntidad: 25, Tipo: 'P', Numero: 'OP-1', Fecha: '2026-01-12', ImpTotal: 24,
   });
-  await mongoose.connection.db!.collection('dsi_compras').updateOne(
-    { businessId, IdMovimiento: 10 },
+  await Purchase.collection.updateOne(
+    { businessId, source: 'dsi', IdMovimiento: 10 },
     { $set: { imputaciones: [{ Tipo: 'P', IdImputacion: 12, Importe: 24 }] } },
   );
   const historicalOrder = await request('/purchases/10/payment-order?source=dsi', 'POST', {});
@@ -158,12 +153,12 @@ test('proveedores y compras están aislados y una compra actualiza el catálogo'
   assert.equal((await request('/purchases/10?source=dsi')).body.paymentOrders[0].id, 'dsi-12');
   assert.equal(await PaymentOrder.countDocuments({ businessId }), 1);
   assert.equal((await request('/purchases/12/payment-order?source=dsi', 'POST', {})).status, 400);
-  await mongoose.connection.db!.collection('dsi_compras').updateOne(
-    { businessId, IdMovimiento: 10 }, { $set: { imputaciones: [{ Tipo: 'P', IdImputacion: 999, Importe: 24 }] } },
+  await Purchase.collection.updateOne(
+    { businessId, source: 'dsi', IdMovimiento: 10 }, { $set: { imputaciones: [{ Tipo: 'P', IdImputacion: 999, Importe: 24 }] } },
   );
   assert.equal((await request('/purchases/10/payment-order?source=dsi', 'POST', {})).status, 409);
-  await mongoose.connection.db!.collection('dsi_compras').updateOne(
-    { businessId, IdMovimiento: 10 }, { $set: { imputaciones: [] } },
+  await Purchase.collection.updateOne(
+    { businessId, source: 'dsi', IdMovimiento: 10 }, { $set: { imputaciones: [] } },
   );
   const dsiOrder = await request('/purchases/10/payment-order?source=dsi', 'POST', {});
   assert.equal(dsiOrder.status, 200);
@@ -172,13 +167,13 @@ test('proveedores y compras están aislados y una compra actualiza el catálogo'
   assert.deepEqual(supplierHistory.body.items.find((item: { id: string }) => item.id === '10').paymentOrders, [dsiOrder.body]);
   assert.ok(!supplierHistory.body.items.some((item: { id: string }) => item.id === dsiOrder.body.id));
   assert.equal((await request('/purchases/10?source=dsi')).body.paymentOrders[0].id, dsiOrder.body.id);
-  const unchangedHistory = await mongoose.connection.db!.collection('dsi_compras').findOne({ businessId, IdMovimiento: 10 });
+  const unchangedHistory = await Purchase.collection.findOne({ businessId, source: 'dsi', IdMovimiento: 10 });
   assert.deepEqual(unchangedHistory?.imputaciones, []);
   assert.equal(unchangedHistory?.pagos, undefined);
   assert.equal((await request('/purchases/11/payment-order?source=dsi', 'POST', {})).status, 404);
-  await mongoose.connection.db!.collection('dsi_compras').insertMany([
-    { businessId, IdMovimiento: 13, IdEntidad: 25, Tipo: 'F', Fecha: '2026-01-13', ImpTotal: 50 },
-    { businessId, IdMovimiento: 14, IdEntidad: 25, Tipo: 'F', Fecha: '2026-01-14', FechaBaja: '2026-01-15', ImpTotal: 50 },
+  await Purchase.collection.insertMany([
+    { businessId, source: 'dsi', IdMovimiento: 13, IdEntidad: 25, Tipo: 'F', Fecha: '2026-01-13', ImpTotal: 50 },
+    { businessId, source: 'dsi', IdMovimiento: 14, IdEntidad: 25, Tipo: 'F', Fecha: '2026-01-14', FechaBaja: '2026-01-15', ImpTotal: 50 },
   ]);
   const simultaneous = await Promise.all([
     request('/purchases/13/payment-order?source=dsi', 'POST', {}),

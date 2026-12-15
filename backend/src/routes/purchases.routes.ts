@@ -103,7 +103,7 @@ router.get('/', validate(z.object({
   const page = Number(req.query.page || 1);
   const limit = 25;
   if (!req.query.source && req.user.role === 'admin') {
-    const filter = { businessId };
+    const filter = { businessId, source: { $ne: 'dsi' } };
     const [rows, localCount, historicalCount] = await Promise.all([
       Purchase.aggregate([
         { $match: filter },
@@ -112,7 +112,7 @@ router.get('/', validate(z.object({
           date: '$createdAt', supplier: 1, total: 1, purchaseNumber: 1, invoiceNumber: 1, source: { $literal: 'local' },
         } },
         { $unionWith: { coll: 'purchases', pipeline: [
-          { $match: { ...filter, source: 'dsi', Tipo: 'F' } },
+          { $match: { businessId, source: 'dsi', Tipo: 'F' } },
           { $project: {
             order: { $concat: ['$Fecha', { $substrBytes: [{ $ifNull: ['$FechaAlta', '0000-00-00T00:00:00'] }, 10, 9] }, '.000'] },
             date: '$Fecha', supplierDsiId: '$IdEntidad', total: '$ImpTotal',
@@ -125,7 +125,7 @@ router.get('/', validate(z.object({
         { $limit: limit },
       ]),
       Purchase.countDocuments(filter),
-      Purchase.countDocuments({ ...filter, source: 'dsi', Tipo: 'F' }),
+      Purchase.countDocuments({ businessId, source: 'dsi', Tipo: 'F' }),
     ]);
     const suppliers = await Supplier.find({ businessId, dsiId: { $in: rows.filter(row => row.source === 'dsi').map(row => row.supplierDsiId) } }).select('dsiId name').lean();
     const names = new Map(suppliers.map(supplier => [supplier.dsiId, supplier.name]));

@@ -12,7 +12,7 @@ const employeeRoutes: Record<string, string[]> = {
     '/purchases', '/purchases/drafts/:id/complete', '/purchases/:id/payment-order',
     '/cash-register/open', '/cash-register/:id/close', '/purchase-orders', '/purchase-orders/:id/baseline'],
   PATCH: ['/purchase-orders/:id/quantities', '/purchase-orders/:id/header'],
-  PUT: ['/products/:id', '/purchases/drafts', '/purchases/drafts/:id'],
+  PUT: ['/products/:id', '/purchases/:id', '/purchases/drafts', '/purchases/drafts/:id'],
   DELETE: ['/purchases/drafts/:id'],
 };
 

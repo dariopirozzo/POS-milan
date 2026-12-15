@@ -560,7 +560,7 @@ export default function PurchasesPage() {
                         <Button size="sm" variant="outline" disabled={openEdit.isPending || openDraft.isPending} onClick={() => setSelected(row)}>
                           <Eye className="h-4 w-4" /> Ver
                         </Button>
-                        {admin && row.source === "local" && (
+                        {row.source === "local" && (
                           <Button size="sm" variant="outline" disabled={openEdit.isPending || openDraft.isPending} onClick={() => openEdit.mutate(row.id)}>
                             <Pencil className="h-4 w-4" /> Editar
                           </Button>
@@ -1068,7 +1068,7 @@ export default function PurchasesPage() {
         <PurchaseDetailModal
           selected={selected}
           onClose={() => setSelected(null)}
-          onEdit={admin && selected.source === "local" ? () => openEdit.mutate(selected.id) : undefined}
+          onEdit={selected.source === "local" ? () => openEdit.mutate(selected.id) : undefined}
           isOpeningEditor={openEdit.isPending}
         />
       )}

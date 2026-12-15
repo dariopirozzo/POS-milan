@@ -126,7 +126,18 @@ test('vendedor opera con datos acotados y las operaciones administrativas requie
   assert.ok(await Supplier.exists({ _id: supplier.id, businessId: id }));
   await call('/suppliers/' + supplier.id, 'PUT', { name: 'Otro' }, seller, 403);
   const purchase = await call('/purchases', 'POST', { supplierId: supplier.id, invoiceNumber: 'A-1',
-    items: [{ productId: product._id, quantity: 1, cost: 12 }] }, seller, 201);
+    items: [{ productId, quantity: 1, cost: 120000 }] }, seller, 201);
+  const purchasePath = '/purchases/' + purchase.purchase._id;
+  const line = { productId, quantity: 1, cost: 12 };
+  const correction = { version: purchase.purchase.__v, invoiceNumber: 'A-1', items: [line] };
+  await call(purchasePath + '?source=dsi', 'PUT', correction, seller, 403);
+  await call(purchasePath, 'PUT', { ...correction, items: [{ ...line, profitPercentage: 90 }] }, seller, 403);
+  assert.equal((await call(purchasePath, 'PUT', correction)).purchase.total, 12);
+  await call(purchasePath, 'PUT', correction, seller, 409);
+  const correctedProduct = (await call('/products')).items[0];
+  assert.equal(correctedProduct.stock, 11);
+  assert.equal(correctedProduct.cost, 12);
+  assert.equal(correctedProduct.profitPercentage, 67);
   await call('/purchases/' + purchase.purchase._id + '/payment-order?source=local', 'POST', {});
   assert.equal((await call('/suppliers/' + supplier.id + '/purchases')).items.length, 1);
   const cash = await call('/cash-register/open', 'POST', { openingCash: 50 }, seller, 201);
