@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 
 import { AppShell } from "@/components/layout/app-shell";
@@ -71,6 +71,12 @@ function getInitials(name: string) {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
+}
+
+function finishItemEdit(event: KeyboardEvent<HTMLInputElement>) {
+  if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+  event.preventDefault();
+  event.currentTarget.blur();
 }
 
 function normalizeBarcode(value: string) {
@@ -840,7 +846,8 @@ export default function PurchasesPage() {
                         const lineKey = item.lineId ?? item.product.id;
                         const unitCost = Number(item.cost);
                         const percentage = Number(item.profitPercentage);
-                        const validPricing = item.cost.trim() !== "" && Number.isFinite(unitCost) && unitCost >= 0
+                        const validCost = item.cost.trim() !== "" && Number.isFinite(unitCost) && unitCost >= 0;
+                        const validPricing = validCost
                           && item.profitPercentage.trim() !== "" && Number.isInteger(percentage) && percentage >= -100;
                         const changedPercentage = percentage !== item.product.profitPercentage;
                         const shouldUpdatePricing = item.originalCost === undefined || unitCost !== item.originalCost || changedPercentage;
@@ -917,6 +924,7 @@ export default function PurchasesPage() {
                                     step={1}
                                     disabled={item.unavailable}
                                     value={item.quantity}
+                                    onKeyDown={finishItemEdit}
                                     onChange={(event) => {
                                       const parsed = Number(event.target.value);
                                       if (Number.isSafeInteger(parsed) && parsed > 0) {
@@ -955,10 +963,16 @@ export default function PurchasesPage() {
                                   required
                                   disabled={item.unavailable}
                                   value={item.cost}
+                                  onKeyDown={finishItemEdit}
                                   onChange={(event) => updateCartItem(lineKey, {
                                     cost: event.target.value,
                                   })}
                                 />
+                                {!item.unavailable && validCost && (
+                                  <p className="text-xs text-[var(--muted)]">
+                                    Costo con IVA (21%): {formatCurrency(unitCost * 1.21)}
+                                  </p>
+                                )}
                               </div>
 
                               {admin && <div className="space-y-1">
@@ -973,6 +987,7 @@ export default function PurchasesPage() {
                                   required
                                   disabled={item.unavailable}
                                   value={item.profitPercentage}
+                                  onKeyDown={finishItemEdit}
                                   onChange={(event) => updateCartItem(lineKey, {
                                     profitPercentage: event.target.value,
                                   })}
